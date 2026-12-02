@@ -55,6 +55,26 @@ beforeAll(async () => {
         </body>`);
       return;
     }
+    if (url.pathname === "/login-twins") {
+      // Every field is on the page twice, and the first copy cannot be seen:
+      // the shape of LinkedIn's sign-in page, down to the generated ids that
+      // leave a binding nothing to select on but the kind of field. A selector's
+      // first match in document order is therefore the hidden copy. The Sign in
+      // button has no id either, so this page is submitted with Enter.
+      const go = "location.href='/session?u='+encodeURIComponent(document.querySelector('#shown input[type=email]').value)+'&p='+encodeURIComponent(document.querySelector('#shown input[type=password]').value)";
+      res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><body>
+        <div style="display:none">
+          <input id="_R_a_" type="email" autocomplete="username">
+          <input id="_R_b_" type="password" autocomplete="current-password">
+        </div>
+        <div id="shown">
+          <input id="_R_c_" type="email" autocomplete="username webauthn">
+          <input id="_R_d_" type="password" autocomplete="current-password" onkeydown="if (event.key === 'Enter') { ${go} }">
+          <button type="button" onclick="${go}">Sign in</button>
+        </div>
+        </body>`);
+      return;
+    }
     if (url.pathname === "/session") {
       const ok = url.searchParams.get("u") === USER && url.searchParams.get("p") === PASSWORD;
       if (!ok) return void res.writeHead(302, { location: "/login?bad=1" }).end();
@@ -142,6 +162,61 @@ describe.skipIf(!HAVE_CHROME)("a fill on a form with an empty username and a but
     expect(fill).toMatchObject({ status: "filled" });
     expect(JSON.stringify(fill)).not.toContain(PASSWORD);
 
+    await agent.send({ sessionId: session, method: "Page.reload" });
+    expect(await who()).toBe(USER);
+    agent.close();
+  }, 120_000);
+  it("types into the field a person can see when the page keeps a hidden copy of it first", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "1claw-fields-"));
+    const path = join(dir, "vault.json");
+    writeFileSync(
+      path,
+      JSON.stringify(
+        await sealVault(
+          [{
+            id: "twins", secret: PASSWORD, loginUrl: `${origin}/login-twins`, allowedHosts: ["127.0.0.1"],
+            username: USER, usernameSelector: 'input[type="email"]',
+          }],
+          PASSPHRASE,
+        ),
+      ),
+    );
+    const backend = new LocalVaultDriver({ path, passphrase: PASSPHRASE });
+    await backend.open();
+    const steps: string[] = [];
+    bridge = await startBridge({
+      executablePath: CHROME, backend, host: "127.0.0.1", port: 0, args: ARGS,
+      onStep: (e) => steps.push(`${e.step}:${e.ok ? "ok" : "failed"}`),
+    });
+
+    const agent = await Agent.connect(bridge.url);
+    const made = await agent.send({ method: "Target.createTarget", params: { url: `${origin}/account` } });
+    const target = (made as { result?: { targetId?: string } }).result?.targetId!;
+    const att = await agent.send({ method: "Target.attachToTarget", params: { targetId: target, flatten: true } });
+    const session = (att as { result?: { sessionId?: string } }).result?.sessionId!;
+    const who = async () => {
+      for (let i = 0; i < 60; i++) {
+        const out = await agent.send({ sessionId: session, method: "Runtime.evaluate", params: { expression: "document.querySelector('#who')?.textContent ?? ''", returnByValue: true } });
+        const v = (out as { result?: { result?: { value?: string } } }).result?.result?.value ?? "";
+        if (v) return v;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      return "";
+    };
+    expect(await who()).toBe("anonymous");
+
+    const fill = await bridge.callTool(
+      "request_fill",
+      { binding_id: "twins", target_id: target, selector: 'input[type="password"]' },
+      () => ({ tabOrigin: origin, frameOrigin: origin, formActionOrigin: origin, frameId: target, generation: 0, formPath: "/login-twins", fieldNames: ["username", "password"], redirectChain: [], currentGeneration: 0 }),
+    );
+    // Before the fill chose a rendered match this stopped at the focus step:
+    // the hidden copy matched first and cannot take focus.
+    expect(steps).not.toContain("focus:failed");
+    expect(fill).toMatchObject({ status: "filled" });
+    expect(JSON.stringify(fill)).not.toContain(PASSWORD);
+
+    // The values reached the fields the page reads from, so the agent's own tab is signed in.
     await agent.send({ sessionId: session, method: "Page.reload" });
     expect(await who()).toBe(USER);
     agent.close();

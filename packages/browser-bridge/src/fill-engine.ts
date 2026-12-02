@@ -88,6 +88,34 @@ export type FillEngineDeps = {
   readonly onStep?: (event: TraceEvent) => void;
 };
 
+/**
+ * The element a selector means, as an expression to evaluate in the page: its
+ * first match that is actually rendered, falling back to its first match.
+ *
+ * `document.querySelector` returns the first match in document order, and a
+ * real login page can put a match there that nobody can see. LinkedIn's
+ * sign-in page renders every field twice, the first copy inside a hidden
+ * container, with generated ids, so no selector a binding could reasonably
+ * carry tells the two apart. The first match was the hidden one, it cannot
+ * take focus, and the fill stopped at "could not focus the field" on a page a
+ * person signs in to without noticing anything unusual. A person types into
+ * the field they can see; so does this.
+ *
+ * "Rendered" is having a layout box and not being `visibility: hidden`. It is
+ * deliberately not a test of being on screen or unobscured: scrolling and
+ * overlays are not what made the wrong element win.
+ */
+const pick = (selector: string): string =>
+  `((sel) => { const all = Array.from(document.querySelectorAll(sel));
+     return all.find((el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden") ?? all[0] ?? null; })(${JSON.stringify(selector)})`;
+
+/** Whether a selector has a match that is rendered, as an expression that is `true` or `false`. */
+const hasRendered = (selector: string): string =>
+  `((sel) => Array.from(document.querySelectorAll(sel)).some((el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden"))(${JSON.stringify(selector)})`;
+
+/** How long a match that is present but not rendered is given for a rendered one to appear beside it. */
+const RENDER_GRACE_MS = 1_500;
+
 export class FillEngine {
   readonly #deps: FillEngineDeps;
 
@@ -186,7 +214,7 @@ export class FillEngine {
       // test passed because the fake transport answers {ok:true} to anything.
       const focused = await this.#eval(
         sessionId,
-        `(() => { const el = document.querySelector(${JSON.stringify(selector)});
+        `(() => { const el = ${pick(selector)};
                   if (!el) return false; el.focus(); return document.activeElement === el; })()`,
       );
       this.#trace(bindingId, "focus", focused === true, selector);
@@ -284,7 +312,7 @@ export class FillEngine {
     }
     const focused = await this.#eval(
       sessionId,
-      `(() => { const el = document.querySelector(${JSON.stringify(selector)});
+      `(() => { const el = ${pick(selector)};
                 if (!el) return false; el.focus(); return document.activeElement === el; })()`,
     );
     if (focused !== true) return false;
@@ -292,18 +320,28 @@ export class FillEngine {
     return true;
   }
 
-  /** Poll until a selector exists, or give up. */
+  /**
+   * Poll until a selector has a match to type into, or give up.
+   *
+   * A rendered match ends the wait at once. A match that exists but is not
+   * rendered is given a moment for a rendered one to appear beside it, since a
+   * page that keeps a hidden copy of a field may put the visible one in
+   * slightly later; after that it counts as found, as it always did.
+   */
   async #waitForSelector(sessionId: string, selector: string, timeoutMs: number): Promise<boolean> {
     const deadline = Date.now() + timeoutMs;
+    let presentSince: number | undefined;
     while (Date.now() < deadline) {
-      const there = await this.#eval(
-        sessionId,
-        `!!document.querySelector(${JSON.stringify(selector)})`,
-      );
-      if (there === true) return true;
+      if ((await this.#eval(sessionId, hasRendered(selector))) === true) return true;
+      if ((await this.#eval(sessionId, `!!document.querySelector(${JSON.stringify(selector)})`)) === true) {
+        presentSince ??= Date.now();
+        if (Date.now() - presentSince >= RENDER_GRACE_MS) return true;
+      } else {
+        presentSince = undefined;
+      }
       await new Promise((r) => setTimeout(r, 100));
     }
-    return false;
+    return presentSince !== undefined;
   }
 
   /**
@@ -323,7 +361,7 @@ export class FillEngine {
     if (submitSelector) {
       const clicked = await this.#eval(
         sessionId,
-        `(() => { const b = document.querySelector(${JSON.stringify(submitSelector)});
+        `(() => { const b = ${pick(submitSelector)};
                   if (!b) return false; b.click(); return true; })()`,
       );
       if (clicked === true) return;
@@ -344,7 +382,7 @@ export class FillEngine {
     }
     await this.#eval(
       sessionId,
-      `(() => { const el = document.querySelector(${JSON.stringify(selector)});
+      `(() => { const el = ${pick(selector)};
                 const f = el && el.form;
                 if (f && !f.dataset.oneclawSubmitted) {
                   f.dataset.oneclawSubmitted = "1";
