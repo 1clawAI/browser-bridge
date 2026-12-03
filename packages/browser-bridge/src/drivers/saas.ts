@@ -15,6 +15,16 @@ import {
 import { SecretHandle } from "../secret-handle.js";
 import type { VaultBackend } from "../vault-backend.js";
 
+/** A site this agent can sign in to, as `listBindings` returns it. Never carries a password. */
+export type BindingSummary = {
+  readonly id: string;
+  readonly label: string;
+  readonly loginUrl: string;
+  readonly allowedHosts: string[];
+  readonly username?: string;
+  readonly selectors?: { username?: string | null; password?: string | null; submit?: string | null };
+};
+
 export type SaasDriverOptions = {
   readonly baseUrl: string;
   /** The `bb_` bridge credential from `1claw browser-bridge login`. Never leaves this process. */
@@ -108,6 +118,8 @@ export class SaasDriver implements VaultBackend {
       binding_id: string;
       login_url: string;
       expires_at: string;
+      username?: string | null;
+      selectors?: { username?: string | null; password?: string | null; submit?: string | null } | null;
     }>(
       `/v1/agents/${encodeURIComponent(this.#opts.agentId)}/browser/fills`,
       // The agent's token: the vault requires the fill to name the agent it is
@@ -131,6 +143,10 @@ export class SaasDriver implements VaultBackend {
         current_generation: req.currentGeneration,
       },
     );
+    // The binding's username and selectors (vault 2026-12-03). A site set up
+    // once then fills on any paired machine with no local profile. Absent on
+    // older vaults, which leaves the grant exactly as before.
+    const sel = res.selectors ?? {};
     return {
       kind: "grant",
       grantId: res.grant_id,
@@ -138,7 +154,45 @@ export class SaasDriver implements VaultBackend {
       loginUrl: res.login_url,
       expiresAt: res.expires_at,
       generation: req.generation,
+      ...(res.username ? { username: res.username } : {}),
+      ...(sel.username ? { usernameSelector: sel.username } : {}),
+      ...(sel.password ? { passwordSelector: sel.password } : {}),
+      ...(sel.submit ? { submitSelector: sel.submit } : {}),
     };
+  }
+
+  /**
+   * The sites this agent can sign in to: every binding whose password it can
+   * read, wherever it was set up (dashboard, another machine). Names, URLs,
+   * usernames and selectors only; never a password.
+   */
+  async listBindings(): Promise<BindingSummary[]> {
+    const res = await this.#raw("/v1/browser/credentials", this.#opts.agentToken, undefined, "GET");
+    const body = (await res.json()) as { credentials?: Array<Record<string, unknown>> };
+    return (body.credentials ?? []).map((c) => ({
+      id: String(c.id),
+      label: String(c.label ?? ""),
+      loginUrl: String(c.login_url ?? ""),
+      allowedHosts: Array.isArray(c.allowed_hosts) ? (c.allowed_hosts as string[]) : [],
+      ...(typeof c.username === "string" ? { username: c.username } : {}),
+      ...(c.selectors && typeof c.selectors === "object"
+        ? { selectors: c.selectors as NonNullable<BindingSummary["selectors"]> }
+        : {}),
+    }));
+  }
+
+  /**
+   * Forget a site everywhere: deletes the binding (agent token plus this
+   * device's credential, so a paired machine is required). The stored
+   * password stays in the vault; deleting it is a dashboard action.
+   */
+  async removeBinding(bindingId: string): Promise<void> {
+    await this.#raw(
+      `/v1/browser/credentials/${encodeURIComponent(bindingId)}`,
+      this.#opts.agentToken,
+      undefined,
+      "DELETE",
+    );
   }
 
   async consumeFill(grant: Grant): Promise<SecretHandle> {
@@ -175,9 +229,14 @@ export class SaasDriver implements VaultBackend {
     return this.#session.id;
   }
 
-  async #raw(path: string, bearer: string | undefined, body: unknown): Promise<Response> {
+  async #raw(
+    path: string,
+    bearer: string | undefined,
+    body: unknown,
+    method: "POST" | "GET" | "DELETE" = "POST",
+  ): Promise<Response> {
     const headers: Record<string, string> = {
-      "content-type": "application/json",
+      ...(method === "POST" ? { "content-type": "application/json" } : {}),
       // The device credential. A separate header from the bearer because it
       // authenticates a different thing: the machine, not the principal.
       "x-1claw-bridge-credential": this.#opts.bridgeCredential,
@@ -188,9 +247,9 @@ export class SaasDriver implements VaultBackend {
     if (this.#session) headers["x-1claw-bridge-session"] = this.#session.token;
 
     const res = await this.#fetch(`${this.#opts.baseUrl}${path}`, {
-      method: "POST",
+      method,
       headers,
-      body: JSON.stringify(body),
+      ...(method === "POST" ? { body: JSON.stringify(body) } : {}),
     });
     if (!res.ok) {
       // The body may name a binding but never carries secret material; still,

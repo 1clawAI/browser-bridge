@@ -12,6 +12,7 @@ import { CaptureEngine } from "./capture-engine.js";
 import { buildToolset, dispatchTool, type ToolDefinition, type ToolResult } from "./mcp-tools.js";
 import { PipeCdpTransport } from "./pipe-transport.js";
 import { CdpProxyServer } from "./proxy-server.js";
+import { chooseFillSelector } from "./fill-selector.js";
 import type { SecretHandle } from "./secret-handle.js";
 import type { TraceEvent } from "./trace.js";
 import type { VaultBackend } from "./vault-backend.js";
@@ -116,7 +117,7 @@ export type BridgeHandle = {
  * The hosted vault refuses bridges below a minimum, so this has to be a real
  * value rather than "unknown" — a version it cannot parse is turned away.
  */
-const BRIDGE_VERSION = "0.2.0";
+const BRIDGE_VERSION = "0.3.0";
 
 /**
  * Binds a backend's registration methods to the core's registration engine.
@@ -477,9 +478,14 @@ export async function startBridge(opts: BridgeOptions): Promise<BridgeHandle> {
           }
 
           const targetId = typeof args.target_id === "string" ? args.target_id : "";
-          const selector = typeof args.selector === "string" ? args.selector : "";
-          if (!targetId || !selector) {
-            return { status: "error", message: "target_id and selector are required" };
+          // A password selector stored on the binding was set by a person at
+          // setup and wins; the agent's is the fallback for bindings without one.
+          const selector = chooseFillSelector(decision, args.selector);
+          if (!targetId) {
+            return { status: "error", message: "target_id is required" };
+          }
+          if (!selector) {
+            return { status: "error", message: "selector is required (this site has no stored password selector)" };
           }
 
           const outcome: FillOutcome = await fills.fill(targetId, decision, selector);

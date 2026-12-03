@@ -466,6 +466,14 @@ the `poll_secret`; the first answer after approval carries the `bb_` credential,
 the binding, and an `ocv_` agent key that can read only that password, each
 returned once. See the [Browser Bridge guide](https://docs.1claw.co/docs/agents/browser-bridge#hosted-setup-no-api-key).
 
+From 0.3.0 the bridge takes the username and form selectors from the binding
+itself (they come back with each fill grant), and a selector stored on the
+binding wins over one the agent passes. A site set up once works on any paired
+machine with no local profile. `SaasDriver` also has `listBindings()` (every
+site the agent can sign in to, never a password) and `removeBinding(id)`
+(forgets a site using the agent token plus this device's credential; the
+stored password stays in the vault).
+
 Or do it by hand. Pair the machine once (a human step behind a step-up
 confirmation, since the device being paired is the one that will type secrets
 into pages):

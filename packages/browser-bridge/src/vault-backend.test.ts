@@ -358,6 +358,69 @@ describe("SaasDriver", () => {
     expect(posted.generation).toBe(3);
   });
 
+  const fillReq = {
+    sessionId: "s1", bindingId: "b1",
+    tabOrigin: "https://example.com", frameOrigin: "https://example.com",
+    formActionOrigin: "https://example.com", frameId: "T1", generation: 1,
+    formPath: "/login", fieldNames: ["username", "password"], redirectChain: [], currentGeneration: 1,
+  };
+  const grantBody = (extra: Record<string, unknown>) =>
+    new Response(JSON.stringify({
+      session_id: "s1", session_token: "bs_tok", expires_at: "",
+      kind: "grant", grant_id: "g1", binding_id: "b1", login_url: "https://example.com/login", ...extra,
+    }), { status: 200 });
+
+  it("carries the binding's username and selectors into the grant, so no local profile is needed", async () => {
+    const d = openedSession(async () =>
+      grantBody({ username: "me@example.com", selectors: { username: "#email", password: "#pw", submit: "button[type=submit]" } }),
+    );
+    await d.openSession({ clientId: "c1", bridgeVersion: "0.3.0", protocolVersion: "0.1.0" });
+    const g = await d.authorizeFill(fillReq);
+    expect(g).toMatchObject({
+      kind: "grant", username: "me@example.com",
+      usernameSelector: "#email", passwordSelector: "#pw", submitSelector: "button[type=submit]",
+    });
+  });
+
+  it("leaves the grant as before when an older vault sends no username or selectors", async () => {
+    const d = openedSession(async () => grantBody({ username: null, selectors: null }));
+    await d.openSession({ clientId: "c1", bridgeVersion: "0.3.0", protocolVersion: "0.1.0" });
+    const g = (await d.authorizeFill(fillReq)) as Record<string, unknown>;
+    for (const k of ["username", "usernameSelector", "passwordSelector", "submitSelector"]) expect(g[k]).toBeUndefined();
+  });
+
+  it("lists the agent's bindings with its own token and never a password", async () => {
+    let seen: { url: string; method: string | undefined; headers: Record<string, string> } | null = null;
+    const d = openedSession(async (url, init) => {
+      const i = init as RequestInit;
+      seen = { url: String(url), method: i.method, headers: i.headers as Record<string, string> };
+      return new Response(JSON.stringify({ credentials: [
+        { id: "b1", label: "Example", login_url: "https://example.com/login", allowed_hosts: ["example.com"], username: "me", selectors: { password: "#pw" } },
+      ] }), { status: 200 });
+    });
+    const list = await d.listBindings();
+    expect(seen!.url).toBe("https://api.1claw.co/v1/browser/credentials");
+    expect(seen!.method).toBe("GET");
+    expect(seen!.headers.authorization).toBe("Bearer agent_test");
+    expect(list).toEqual([{ id: "b1", label: "Example", loginUrl: "https://example.com/login", allowedHosts: ["example.com"], username: "me", selectors: { password: "#pw" } }]);
+    expect(JSON.stringify(list)).not.toMatch(/password":"[^#]/);
+  });
+
+  it("removes a binding with the agent token and the device credential together", async () => {
+    let seen: { url: string; method: string | undefined; headers: Record<string, string>; body: unknown } | null = null;
+    const d = openedSession(async (url, init) => {
+      const i = init as RequestInit;
+      seen = { url: String(url), method: i.method, headers: i.headers as Record<string, string>, body: i.body };
+      return new Response(null, { status: 204 });
+    });
+    await d.removeBinding("b 1");
+    expect(seen!.url).toBe("https://api.1claw.co/v1/browser/credentials/b%201");
+    expect(seen!.method).toBe("DELETE");
+    expect(seen!.headers.authorization).toBe("Bearer agent_test");
+    expect(seen!.headers["x-1claw-bridge-credential"]).toBe("bb_test");
+    expect(seen!.body).toBeUndefined();
+  });
+
   it("writes no client-side audit — the vault keeps the chained one", async () => {
     // A second log the machine running the bridge controls, sitting beside one
     // it does not, is worse than no second log.

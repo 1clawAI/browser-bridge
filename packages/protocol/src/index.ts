@@ -116,6 +116,12 @@ export type Grant = {
    * bound to the button). Omit to submit generically.
    */
   readonly submitSelector?: string;
+  /**
+   * The password field, when the binding names one. Set by a person when the
+   * site was set up, so it wins over a selector the agent passes; the agent's
+   * selector is used only when the binding has none.
+   */
+  readonly passwordSelector?: string;
 };
 
 export type Denied = {
