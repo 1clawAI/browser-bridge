@@ -17,16 +17,17 @@
  * Env:
  *   ONECLAW_API_URL            vault base (default https://api.1claw.co)
  *   ONECLAW_BRIDGE_CREDENTIAL  the bb_ credential from `1claw browser-bridge login`
- *   ONECLAW_TOKEN              your user session token or 1ck_ key — opens the
- *                              session and collects the secret
+ *   ONECLAW_TOKEN              optional: your user session token or 1ck_ key.
+ *                              The vault accepts the bb_ credential alone for
+ *                              opening a session and collecting a fill.
  *   ONECLAW_AGENT_TOKEN        the agent's JWT — asks whether a fill is allowed
  *   ONECLAW_AGENT_ID           the agent fills are requested for
  *   ONECLAW_BRIDGE_PORT        loopback port (default: ephemeral)
  *   ONECLAW_BRIDGE_DEBUG       directory to write step-by-step trace + screenshots to
  *
- * Three credentials, because the vault requires three distinct things: which
- * machine (bb_), which person (ONECLAW_TOKEN), which agent (ONECLAW_AGENT_TOKEN).
- * Collapsing them would let any one of the three stand in for the others.
+ * Two credentials are required because the vault checks two distinct things:
+ * which machine (bb_, approved by a person when it was paired) and which agent
+ * (ONECLAW_AGENT_TOKEN). Neither can stand in for the other.
  */
 
 import { startBridge, SaasDriver, LocalVaultDriver } from "../dist/index.js";
@@ -121,7 +122,6 @@ if (!credential.startsWith("bb_")) {
 }
 
 const required = {
-  ONECLAW_TOKEN: "your user session token or 1ck_ key",
   ONECLAW_AGENT_TOKEN: "the agent's JWT",
   ONECLAW_AGENT_ID: "the agent id fills are for",
 };

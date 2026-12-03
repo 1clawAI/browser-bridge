@@ -84,6 +84,42 @@ describe("SaasDriver", () => {
     expect(present.commitRegistration).toBeUndefined();
   });
 
+  it("sends no Authorization header when no user token is configured", async () => {
+    // Hosted setup leaves a bridge with a bb_ credential and an agent key only.
+    // The session and consume calls must then rely on the device credential,
+    // not send "Bearer undefined".
+    const seen: Array<{ url: string; headers: Record<string, string> }> = [];
+    const { userToken: _omit, ...noUser } = opts;
+    const d = new SaasDriver({
+      ...noUser,
+      fetch: async (url, init) => {
+        seen.push({ url: String(url), headers: (init as RequestInit).headers as Record<string, string> });
+        if (String(url).endsWith("/browser/sessions")) {
+          return new Response(JSON.stringify({ session_id: "s1", session_token: "bs_tok", expires_at: "" }), { status: 200 });
+        }
+        if (String(url).endsWith("/browser/fills")) {
+          return new Response(JSON.stringify({ kind: "grant", grant_id: "g1", binding_id: "b1", login_url: "https://x", expires_at: "" }), { status: 200 });
+        }
+        return new Response(new Uint8Array([112, 119]), { status: 200 });
+      },
+    });
+    await d.openSession({ clientId: "c1", bridgeVersion: "0.1.0", protocolVersion: "0.1.0" });
+    const decision = await d.authorizeFill({
+      sessionId: "s1", bindingId: "b1", tabOrigin: "https://x", frameOrigin: "https://x",
+      formActionOrigin: "https://x", frameId: "f", generation: 1, formPath: "/login",
+      fieldNames: ["password"], redirectChain: [], currentGeneration: 1,
+    } as never);
+    const handle = await d.consumeFill(decision as never);
+    handle.dispose?.();
+    const [session, fill, consume] = seen;
+    expect(session.headers.authorization).toBeUndefined();
+    expect(session.headers["x-1claw-bridge-credential"]).toBe("bb_test");
+    // The fill still names the agent.
+    expect(fill.headers.authorization).toBe("Bearer agent_test");
+    expect(consume.headers.authorization).toBeUndefined();
+    expect(consume.headers["x-1claw-bridge-session"]).toBe("bs_tok");
+  });
+
   it("sends the bridge credential as its own header, never as the bearer or in a URL", async () => {
     let seen: { url: string; init: RequestInit } | null = null;
     const d = openedSession(async (url, init) => {

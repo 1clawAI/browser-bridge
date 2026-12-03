@@ -20,14 +20,17 @@ export type SaasDriverOptions = {
   /** The `bb_` bridge credential from `1claw browser-bridge login`. Never leaves this process. */
   readonly bridgeCredential: string;
   /**
-   * The caller the vault authenticates as: a user session token or `1ck_` key
-   * for opening a session, the agent's own JWT for asking about a fill.
+   * Optional bearer for opening a session and collecting a fill. Since vault
+   * 2026-12-02 those two routes accept the `bb_` credential on its own, so a
+   * bridge set up through hosted setup holds no human key and leaves this
+   * unset. When it is set (a user session token or `1ck_` key) it is sent and
+   * verified as before.
    *
-   * Two credentials, not one. The vault refuses a session opened with an agent
-   * token and refuses a fill that does not also name an agent, so a single
-   * bearer could not satisfy both routes even if we wanted it to.
+   * The fill request itself always uses `agentToken`: the vault refuses a fill
+   * that does not name an agent, and refuses an agent token for opening a
+   * session, so one bearer could not serve every route even if we wanted it to.
    */
-  readonly userToken: string;
+  readonly userToken?: string;
   readonly agentToken: string;
   /** The agent fills are requested for. Part of the path on both fill routes. */
   readonly agentId: string;
@@ -141,8 +144,9 @@ export class SaasDriver implements VaultBackend {
   async consumeFill(grant: Grant): Promise<SecretHandle> {
     const res = await this.#raw(
       `/v1/agents/${encodeURIComponent(this.#opts.agentId)}/browser/fills/consume`,
-      // The user's token, not the agent's. The vault refuses an agent principal
-      // here: the agent asks which binding, the bridge collects the answer.
+      // Never the agent's token: the vault refuses an agent principal here. The
+      // agent asks which binding, the bridge collects the answer. With no user
+      // token the device credential and session token carry the request.
       this.#opts.userToken,
       {
         session_id: this.#openSessionId(),
@@ -171,16 +175,16 @@ export class SaasDriver implements VaultBackend {
     return this.#session.id;
   }
 
-  async #raw(path: string, bearer: string, body: unknown): Promise<Response> {
+  async #raw(path: string, bearer: string | undefined, body: unknown): Promise<Response> {
     const headers: Record<string, string> = {
       "content-type": "application/json",
-      authorization: `Bearer ${bearer}`,
       // The device credential. A separate header from the bearer because it
       // authenticates a different thing: the machine, not the principal.
       "x-1claw-bridge-credential": this.#opts.bridgeCredential,
       "x-1claw-bridge-version": this.#opts.bridgeVersion,
       "x-1claw-protocol-version": PROTOCOL_VERSION,
     };
+    if (bearer) headers.authorization = `Bearer ${bearer}`;
     if (this.#session) headers["x-1claw-bridge-session"] = this.#session.token;
 
     const res = await this.#fetch(`${this.#opts.baseUrl}${path}`, {
@@ -197,7 +201,7 @@ export class SaasDriver implements VaultBackend {
     return res;
   }
 
-  async #post<T>(path: string, bearer: string, body: unknown): Promise<T> {
+  async #post<T>(path: string, bearer: string | undefined, body: unknown): Promise<T> {
     return (await this.#raw(path, bearer, body)).json() as Promise<T>;
   }
 }

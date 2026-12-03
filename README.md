@@ -449,12 +449,31 @@ Like registration, **nothing is stored unless a value was actually read**:
 
 ### With the hosted vault
 
-Pair the machine once — a human step, and deliberately so, since the device
-being paired is the one that will type secrets into pages:
+The quickest way to set up a site needs no 1Claw key at all: ask for a hosted
+setup, and approve it on 1claw.co with one passkey confirmation.
+
+```bash
+curl -sX POST https://api.1claw.co/v1/browser/setup-requests \
+  -H "content-type: application/json" \
+  -d '{"client_name":"my agent","device":{"label":"my-laptop","public_key_pin":"<device key>"},
+       "site":{"label":"acme","login_url":"https://app.example.com/login",
+               "allowed_hosts":["app.example.com"],"username":"me@example.com"}}'
+```
+
+Open the `approve_url` it returns, check the code, type the site password on
+that page and confirm. Poll `POST /v1/browser/setup-requests/{id}/poll` with
+the `poll_secret`; the first answer after approval carries the `bb_` credential,
+the binding, and an `ocv_` agent key that can read only that password, each
+returned once. See the [Browser Bridge guide](https://docs.1claw.co/docs/agents/browser-bridge#hosted-setup-no-api-key).
+
+Or do it by hand. Pair the machine once (a human step behind a step-up
+confirmation, since the device being paired is the one that will type secrets
+into pages):
 
 ```bash
 curl -sX POST https://api.1claw.co/v1/browser/devices \
   -H "authorization: Bearer $ONECLAW_TOKEN" \
+  -H "x-auth-confirm: $REAUTH_TOKEN" \
   -d '{"label":"my-laptop","public_key_pin":"<device key>"}'
 ```
 
@@ -463,34 +482,32 @@ The `bb_` credential comes back once. Then define what may be filled where:
 ```bash
 curl -sX POST https://api.1claw.co/v1/browser/credentials \
   -H "authorization: Bearer $ONECLAW_TOKEN" \
+  -H "x-auth-confirm: $REAUTH_TOKEN" \
   -d '{"label":"acme","vault_id":"…","secret_path":"acme/password",
        "login_url":"https://app.example.com/login",
-       "allowed_hosts":["app.example.com"],"sso_hosts":["login.okta.com"]}'
+       "allowed_hosts":["app.example.com"],"sso_hosts":["login.okta.com"],
+       "username":"me@example.com","selectors":{"username":"#email","password":"#password"}}'
 ```
 
 Then:
 
 ```bash
 export ONECLAW_BRIDGE_CREDENTIAL=bb_…   # this machine
-export ONECLAW_TOKEN=…                  # you
 export ONECLAW_AGENT_TOKEN=…            # the agent
 export ONECLAW_AGENT_ID=…
 1claw-browser-bridge --chrome /path/to/chrome
 ```
 
-Three credentials because the vault requires three distinct facts — which
-machine, which person, which agent — and collapsing any two would let one stand
-in for another. The bridge refuses to start with any of them missing rather than
-failing on the first fill.
+Two credentials because the vault checks two distinct facts: which machine, and
+which agent. Neither can stand in for the other. The bridge refuses to start
+with either missing rather than failing on the first fill.
 
-`ONECLAW_TOKEN` is worth being clear about: it is your ordinary user credential,
-and the bridge process holds it for as long as it runs. That is not a side
-effect of the design, it is the design — opening a session and collecting a
-credential are things a person authorises, and the alternative is a long-lived
-credential that can collect secrets without one. Scope it the way you would any
-token on a workstation, and run the bridge as a foreground process you started
-rather than a service that outlives your attention. Sessions expire after eight
-hours for the same reason.
+The person's say-so is the pairing. The vault opens a session and hands over a
+fill on the `bb_` credential alone (since 2026-12-02), and a fill still needs
+the agent's token and a policy that lets that agent read the secret. So the
+process no longer holds your own key while it runs. Revoking the device
+(`DELETE /v1/browser/devices/{id}`) stops it at once. `ONECLAW_TOKEN` is still
+accepted and verified if you set it. Sessions expire after eight hours.
 
 ### What a fill actually does
 
