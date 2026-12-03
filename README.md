@@ -472,7 +472,9 @@ binding wins over one the agent passes. A site set up once works on any paired
 machine with no local profile. `SaasDriver` also has `listBindings()` (every
 site the agent can sign in to, never a password) and `removeBinding(id)`
 (forgets a site using the agent token plus this device's credential; the
-stored password stays in the vault).
+stored password stays in the vault). Both use the agent token, so mint a fresh
+one after a site is added; a token only covers what the agent could read when
+it was minted.
 
 Or do it by hand. Pair the machine once (a human step behind a step-up
 confirmation, since the device being paired is the one that will type secrets
