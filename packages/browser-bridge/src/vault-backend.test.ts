@@ -111,7 +111,8 @@ describe("SaasDriver", () => {
     } as never);
     const handle = await d.consumeFill(decision as never);
     handle.dispose?.();
-    const [session, fill, consume] = seen;
+    expect(seen).toHaveLength(3);
+    const [session, fill, consume] = seen as [(typeof seen)[number], (typeof seen)[number], (typeof seen)[number]];
     expect(session.headers.authorization).toBeUndefined();
     expect(session.headers["x-1claw-bridge-credential"]).toBe("bb_test");
     // The fill still names the agent.
