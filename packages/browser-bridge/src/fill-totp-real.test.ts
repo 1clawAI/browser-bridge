@@ -59,6 +59,28 @@ beforeAll(async () => {
     if (url.pathname === "/code") {
       return html(`<form method="POST" action="/verify"><input autocomplete="one-time-code" name="c" inputmode="numeric"><button>Verify</button></form>`);
     }
+    // A code page whose server answers slowly, so the page is still there
+    // after the bridge presses Enter: the case that posted codes twice.
+    if (url.pathname === "/code-slow") {
+      // Script-driven, like many real code pages: the submit handler posts the
+      // code itself and leaves only when the server answers, so the page is
+      // still here after Enter and a second submit would post a second code.
+      return html(`<form onsubmit="event.preventDefault();
+          fetch('/verify-js', { method: 'POST', body: new URLSearchParams({ c: this.c.value }) })
+            .then(() => setTimeout(() => { location.href = '/account'; }, 300));">
+        <input autocomplete="one-time-code" name="c" inputmode="numeric"><button>Verify</button></form>`);
+    }
+    if (url.pathname === "/verify-js" && req.method === "POST") {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        const c = new URLSearchParams(body).get("c") ?? "";
+        typed.push(c);
+        const ok = c === CODE && cookie.includes("pw=ok");
+        setTimeout(() => res.writeHead(204, ok ? { "set-cookie": "session=ada; Path=/" } : {}).end(), 800);
+      });
+      return;
+    }
     if (url.pathname === "/verify" && req.method === "POST") {
       let body = "";
       req.on("data", (c) => (body += c));
@@ -145,6 +167,13 @@ describe.skipIf(!HAVE_CHROME)("a fill with an authenticator code on a second pag
     const out = JSON.stringify(fill);
     expect(out).not.toContain(PASSWORD);
     expect(out).not.toContain(CODE);
+  }, 120_000);
+
+  it("posts the code once when the code page submits by script and stays put", async () => {
+    const { fill, who } = await fillWith("/login?next=/code-slow");
+    expect(fill).toMatchObject({ status: "filled", secondFactor: "typed" });
+    expect(typed).toEqual([CODE]);
+    expect(who).toBe("ada");
   }, 120_000);
 
   it("reports not_asked when the site goes straight in", async () => {

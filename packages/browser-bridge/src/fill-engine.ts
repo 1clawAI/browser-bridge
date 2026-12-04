@@ -482,6 +482,20 @@ export class FillEngine {
       );
       if (clicked === true) return;
     }
+    // Mark the form when it submits by any route. Enter submits it natively,
+    // and the fallback below must not submit it again: on a slow page that
+    // has not navigated yet, it used to, so a login or a one-time code was
+    // posted twice (seen in CI 12-05). A second code can lock an account.
+    await this.#eval(
+      sessionId,
+      `(() => { const el = ${pick(selector)};
+                const f = el && el.form;
+                if (f && !f.dataset.oneclawWatching) {
+                  f.dataset.oneclawWatching = "1";
+                  f.addEventListener("submit", () => { f.dataset.oneclawSubmitted = "1"; }, { capture: true });
+                }
+                return true; })()`,
+    ).catch(() => undefined);
     for (const type of ["keyDown", "keyUp"] as const) {
       await this.#send({
         sessionId,
@@ -496,6 +510,9 @@ export class FillEngine {
         },
       });
     }
+    // Only when Enter did not submit (a form that ignores implicit
+    // submission). After a submission the document may already be gone, so a
+    // failed evaluation here means there is nothing left to submit.
     await this.#eval(
       sessionId,
       `(() => { const el = ${pick(selector)};
@@ -505,7 +522,7 @@ export class FillEngine {
                   if (f.requestSubmit) f.requestSubmit(); else f.submit();
                 }
                 return true; })()`,
-    );
+    ).catch(() => undefined);
   }
 
   /**
