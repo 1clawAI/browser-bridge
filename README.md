@@ -534,7 +534,49 @@ Worth being precise, because it is not "type into the page you are looking at":
    rather than the page. Your agent's own tab is now signed in.
 
 So the agent ends up with a session it can use, and never with the password.
-`request_fill` returns `{"status":"filled"}` and nothing else.
+`request_fill` returns a status and two booleans and nothing else:
+`{"status":"filled","leftLoginPage":true,"passwordFieldShown":false}`.
+`leftLoginPage` says the page moved off the login URL after submitting, and
+`passwordFieldShown` says a password field is still on the page it landed on,
+which usually means the site refused the sign-in. Neither is the URL, which can
+carry tokens. Open or reload your own tab to see the signed-in page; a tab that
+was already open is not told about the fill.
+
+### Authenticator codes
+
+A binding can carry a site's authenticator (TOTP) key in the vault. The vault
+computes the current code and sends only the digits with the password; the key
+never reaches the bridge. After the password, the fill follows the sign-in to
+the code page **only on the binding's own hosts**, types the code and submits.
+The result adds `secondFactor`: `typed`, `not_asked`, `off_binding_host` or
+`unavailable`. The code is held in a `SecretHandle` like the password and is
+never returned.
+
+### Reading data after sign-in
+
+Commands that read request or response bodies (`Network.getResponseBody` and
+its relatives) are refused at all times, before, during and after a fill. That
+is the intended design, not a gap waiting to be filled: a login request's body
+contains the password, other responses can carry session tokens, and keeping
+one rule ("the agent cannot see what crosses the wire") is what lets the rest
+of this be reasoned about.
+
+To read the data a signed-in page loads, ask for it from the page itself.
+Outside a fill your agent may run script in its own tab, so a same-origin
+`fetch` uses the session the fill established:
+
+```js
+const data = await page.evaluate(async () => {
+  const res = await fetch("/api/messages", { credentials: "include" });
+  return res.json();
+});
+```
+
+That reads the same JSON the page would, through the same session, and needs no
+new permission.
+
+Puppeteer's `waitForSelector` works through the gate (from 0.3.1). On older
+versions, poll with `page.evaluate` instead.
 
 That last part only works because the throwaway page is opened in the agent's
 context. A fill in the default context logs in somewhere the agent cannot

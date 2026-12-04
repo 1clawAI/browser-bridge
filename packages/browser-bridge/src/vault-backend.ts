@@ -53,6 +53,13 @@ export interface VaultBackend {
    */
   consumeFill(grant: Grant): Promise<SecretHandle>;
 
+  /**
+   * The authenticator code that came with a grant's password, handed over at
+   * most once. Only for grants with `hasTotp`; `null` when the vault could
+   * not make one, `undefined` when the backend has none to give.
+   */
+  consumeTotp?(grant: Grant): SecretHandle | null | undefined;
+
   audit(event: AuditEvent): Promise<void>;
   policySnapshot(): Promise<GuardrailSnapshot>;
 

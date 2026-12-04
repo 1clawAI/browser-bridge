@@ -82,6 +82,17 @@ const ALLOWED_METHODS: ReadonlySet<string> = new Set([
   // same reason it does not weaken the fill — the fill target is one the agent
   // has no session on.
   "Page.createIsolatedWorld",
+  // What Puppeteer's waitForSelector needs (found 2026-12-03 by running it
+  // through the gate; the Sizzle team hit it as a helper that never resolved):
+  // addBinding installs its query helpers in the utility world, resolveNode
+  // turns a found node into a handle, releaseObject frees it. None reads more
+  // than Runtime.evaluate already can, a binding only carries what the page's
+  // own script chooses to send, and on a fill target every event is dropped
+  // and every command refused, so none of them reaches a fill.
+  "Runtime.addBinding",
+  "DOM.resolveNode",
+  "Runtime.releaseObject",
+  "Runtime.releaseObjectGroup",
   // Viewport. Puppeteer applies a default 800x600 to every page it opens and
   // fails the page if it cannot. These write display geometry and read nothing.
   "Emulation.setDeviceMetricsOverride",

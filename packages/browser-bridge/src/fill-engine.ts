@@ -7,6 +7,7 @@ import type { CdpMessage, CdpTransport } from "./cdp-transport.js";
 import type { SecretHandle } from "./secret-handle.js";
 import type { TraceEvent } from "./trace.js";
 import type { VaultBackend } from "./vault-backend.js";
+import { hostAllowed } from "./host-match.js";
 
 /**
  * Types a credential into a page.
@@ -47,7 +48,22 @@ function safeHost(url: string): string {
 }
 
 export type FillOutcome =
-  | { readonly status: "filled" }
+  | {
+      readonly status: "filled";
+      /**
+       * Whether sign-in looks done, as two facts rather than a guess: the
+       * page left the login URL, and no password field is showing on the
+       * page it landed on. Never the URL itself, which can carry tokens.
+       */
+      readonly leftLoginPage: boolean;
+      readonly passwordFieldShown: boolean;
+      /**
+       * Only for bindings with an authenticator key: the code was typed, the
+       * site did not ask for one, the next page was not on the binding's
+       * hosts (nothing typed), or the vault could not make a code.
+       */
+      readonly secondFactor?: "typed" | "not_asked" | "off_binding_host" | "unavailable";
+    }
   | { readonly status: "aborted"; readonly reason: "generation_stale" | "navigated" }
   | { readonly status: "error"; readonly message: string };
 
@@ -70,6 +86,8 @@ export type FillEngineDeps = {
   readonly readyTimeoutMs?: number;
   /** How long to let a submitted login finish before the page is closed. */
   readonly submitTimeoutMs?: number;
+  /** How long to wait for an authenticator-code field after the password page. */
+  readonly totpTimeoutMs?: number;
   /**
    * Where the real failure goes.
    *
@@ -113,6 +131,15 @@ const pick = (selector: string): string =>
 const hasRendered = (selector: string): string =>
   `((sel) => Array.from(document.querySelectorAll(sel)).some((el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden"))(${JSON.stringify(selector)})`;
 
+/**
+ * Where an authenticator code goes when the binding does not say: the
+ * standard `autocomplete` hint first, then the names sites commonly use.
+ */
+export const DEFAULT_TOTP_SELECTOR =
+  'input[autocomplete="one-time-code"], input[name*="otp" i], input[id*="otp" i], ' +
+  'input[name*="totp" i], input[name*="code" i][inputmode="numeric"], input[name="pin"], ' +
+  'input[name*="verification" i], input[name*="challenge" i]';
+
 /** How long a match that is present but not rendered is given for a rendered one to appear beside it. */
 const RENDER_GRACE_MS = 1_500;
 
@@ -138,6 +165,7 @@ export class FillEngine {
     gate.openFillWindow(targetId);
 
     let handle: SecretHandle | undefined;
+    let totpHandle: SecretHandle | null | undefined;
     let fillTarget: string | undefined;
     try {
       // 2. Type into a target the agent has never had a session on.
@@ -250,10 +278,60 @@ export class FillEngine {
       // completed. A failed login also navigates — back to the form with an
       // error — so this waits for completion, not for success. Whether the
       // credentials were right is the agent's to discover in its own tab.
-      await this.#waitForNavigation(sessionId, loginOrigin, this.#deps.submitTimeoutMs ?? 10_000);
+      const leftLoginPage = await this.#waitForNavigation(sessionId, loginOrigin, this.#deps.submitTimeoutMs ?? 10_000);
       this.#trace(bindingId, "settle", true, await this.#currentUrl(sessionId), await this.#screenshot(sessionId));
 
-      return { status: "filled" };
+      // 9. The authenticator code, when the binding has one.
+      //
+      // The code page is usually a second page after the password. The fill
+      // follows the sign-in there only on the binding's own hosts: a code
+      // typed into whatever page the site redirected to would be the same
+      // mistake as a password typed into the wrong origin.
+      let secondFactor: "typed" | "not_asked" | "off_binding_host" | "unavailable" | undefined;
+      if (grant.hasTotp) {
+        totpHandle = this.#deps.backend.consumeTotp?.(grant);
+        const here = await this.#currentUrl(sessionId);
+        const totpSelector = grant.totpSelector ?? DEFAULT_TOTP_SELECTOR;
+        if (!hostAllowed(here, grant.continueHosts ?? [])) {
+          secondFactor = "off_binding_host";
+          this.#trace(bindingId, "totp", false, `not on the binding's hosts: ${safeHost(here)}`);
+        } else if (currentGeneration(targetId) !== grant.generation) {
+          this.#trace(bindingId, "generation_check", false, "stale before the code");
+          return { status: "aborted", reason: "navigated" };
+        } else if (!(await this.#waitForSelector(sessionId, totpSelector, this.#deps.totpTimeoutMs ?? 8_000))) {
+          secondFactor = "not_asked";
+          this.#trace(bindingId, "totp", true, "no code field; the site did not ask");
+        } else if (!totpHandle) {
+          secondFactor = "unavailable";
+          this.#trace(bindingId, "totp", false, "the vault sent no code");
+        } else {
+          const focusedCode = await this.#eval(
+            sessionId,
+            `(() => { const el = ${pick(totpSelector)};
+                      if (!el) return false; el.focus(); return document.activeElement === el; })()`,
+          );
+          if (focusedCode !== true) {
+            return { status: "error", message: "could not focus the code field" };
+          }
+          const code = totpHandle.use((bytes) => new TextDecoder().decode(bytes));
+          await this.#send({ sessionId, method: "Input.insertText", params: { text: code } });
+          this.#trace(bindingId, "type_totp", true, totpSelector);
+          await this.#submit(sessionId, totpSelector);
+          await this.#waitForNavigation(sessionId, here, this.#deps.submitTimeoutMs ?? 10_000);
+          this.#trace(bindingId, "settle_totp", true, await this.#currentUrl(sessionId), await this.#screenshot(sessionId));
+          secondFactor = "typed";
+        }
+      }
+
+      const passwordFieldShown =
+        (await this.#eval(sessionId, hasRendered('input[type="password"]')).catch(() => false)) === true;
+
+      return {
+        status: "filled",
+        leftLoginPage,
+        passwordFieldShown,
+        ...(secondFactor ? { secondFactor } : {}),
+      };
     } catch (e) {
       // Deliberately not `e.message`. This return value is handed to the agent,
       // and the thrown text comes from the backend and the transport — a driver
@@ -267,6 +345,7 @@ export class FillEngine {
       // A handle that was consumed but never typed — because the generation
       // moved, or the transport threw — is still live until this runs.
       handle?.dispose();
+      totpHandle?.dispose();
       // The throwaway target goes away with the secret it was created for.
       if (fillTarget !== undefined) {
         try {
@@ -296,13 +375,15 @@ export class FillEngine {
    * completed its request, and failing the fill for that would be worse than
    * closing a moment early.
    */
-  async #waitForNavigation(sessionId: string, from: string, timeoutMs: number): Promise<void> {
+  /** Wait for the page to leave `from`. True if it did before the deadline. */
+  async #waitForNavigation(sessionId: string, from: string, timeoutMs: number): Promise<boolean> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       const now = await this.#currentUrl(sessionId).catch(() => from);
-      if (now !== from && now !== "") return;
+      if (now !== from && now !== "") return true;
       await new Promise((r) => setTimeout(r, 100));
     }
+    return false;
   }
 
   /** Type a non-secret value into a field: wait for it, focus it, type. */

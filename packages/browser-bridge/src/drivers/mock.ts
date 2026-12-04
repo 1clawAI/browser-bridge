@@ -26,6 +26,9 @@ export type MockBinding = {
   /** Bare entry matches only itself; a leading dot matches subdomains. */
   readonly allowedHosts: readonly string[];
   readonly ssoHosts?: readonly string[];
+  /** A fixed authenticator code, standing in for the vault computing one. */
+  readonly totpCode?: string;
+  readonly totpSelector?: string;
 };
 
 export type MockVaultDriverOptions = {
@@ -67,6 +70,7 @@ export class MockVaultDriver implements VaultBackend {
   readonly #velocityLimit: number;
   readonly #grantTtlMs: number;
   readonly #onAudit: ((event: AuditEvent) => void) | undefined;
+  readonly #totp = new Map<string, SecretHandle>();
 
   /** grantId → what it authorised. Deleted on redemption: single use. */
   readonly #grants = new Map<
@@ -172,6 +176,13 @@ export class MockVaultDriver implements VaultBackend {
       loginUrl: binding.loginUrl,
       expiresAt: new Date(now + this.#grantTtlMs).toISOString(),
       generation: req.generation,
+      ...(binding.totpCode
+        ? {
+            hasTotp: true,
+            continueHosts: [...binding.allowedHosts, ...(binding.ssoHosts ?? [])],
+            ...(binding.totpSelector ? { totpSelector: binding.totpSelector } : {}),
+          }
+        : {}),
     };
   }
 
@@ -191,7 +202,17 @@ export class MockVaultDriver implements VaultBackend {
     // Bytes, not a string handed across: SecretHandle owns the buffer and zeroes
     // it. The string in `binding.secret` is this mock's own compromise, and one
     // of the reasons it says not for production.
+    if (binding.totpCode) {
+      this.#totp.set(grant.grantId, SecretHandle.adopt(new TextEncoder().encode(binding.totpCode), `totp:${binding.id}`));
+    }
     return SecretHandle.adopt(new TextEncoder().encode(binding.secret), `binding:${binding.id}`);
+  }
+
+  /** The code collected with this grant's password, once. */
+  consumeTotp(grant: Grant): SecretHandle | undefined {
+    const held = this.#totp.get(grant.grantId);
+    this.#totp.delete(grant.grantId);
+    return held;
   }
 
   async audit(event: AuditEvent): Promise<void> {

@@ -19,7 +19,7 @@ export { RegistrationEngine, type RegistrationEngineDeps } from "./registration-
 export { CaptureEngine, type CaptureEngineDeps } from "./capture-engine.js";
 export type { TraceEvent } from "./trace.js";
 export { CAPABILITY_TOOLS, toolsFor, type VaultBackend } from "./vault-backend.js";
-export { SaasDriver, type SaasDriverOptions, type BindingSummary } from "./drivers/saas.js";
+export { SaasDriver, VaultCallError, type SaasDriverOptions, type BindingSummary } from "./drivers/saas.js";
 // In-memory, no account required — so this package can be run by someone who
 // has not signed up for anything. Not for production; see its module doc.
 export {

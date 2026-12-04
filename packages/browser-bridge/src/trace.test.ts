@@ -84,7 +84,10 @@ describe("fill trace", () => {
   it("emits one step per stage of a successful fill, in order", async () => {
     const { engine, events } = deps();
     const out = await engine.fill("agent-target", GRANT, "#password");
-    expect(out).toEqual({ status: "filled" });
+    expect(out).toMatchObject({ status: "filled" });
+    // Only a status and two booleans: nothing a secret could ride in.
+    expect(Object.keys(out).sort()).toEqual(["leftLoginPage", "passwordFieldShown", "status"]);
+    expect(typeof (out as { leftLoginPage: unknown }).leftLoginPage).toBe("boolean");
     expect(events.map((e) => e.step)).toEqual([
       "navigate",
       "type_username",
@@ -151,7 +154,10 @@ describe("fill trace", () => {
       },
     });
     const out = await engine.fill("agent-target", GRANT, "#password");
-    expect(out).toEqual({ status: "filled" });
+    expect(out).toMatchObject({ status: "filled" });
+    // Only a status and two booleans: nothing a secret could ride in.
+    expect(Object.keys(out).sort()).toEqual(["leftLoginPage", "passwordFieldShown", "status"]);
+    expect(typeof (out as { leftLoginPage: unknown }).leftLoginPage).toBe("boolean");
   });
 });
 

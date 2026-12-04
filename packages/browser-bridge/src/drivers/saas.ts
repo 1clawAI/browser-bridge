@@ -15,6 +15,45 @@ import {
 import { SecretHandle } from "../secret-handle.js";
 import type { VaultBackend } from "../vault-backend.js";
 
+/**
+ * A refused or failed vault call, typed so callers can branch on it instead
+ * of parsing a message: `status` is the HTTP status, `code` the vault's error
+ * type (e.g. `resource_limit_exceeded`, `unauthorized`) when it sent one.
+ * The message keeps the old wording, so code matching on it still works.
+ */
+export class VaultCallError extends Error {
+  readonly status: number;
+  readonly code: string | undefined;
+  readonly detail: string;
+  readonly method: string;
+  readonly path: string;
+
+  constructor(status: number, code: string | undefined, detail: string, method: string, path: string) {
+    super(`browser bridge vault call failed (${status}): ${code ? `${code}: ` : ""}${detail}`);
+    this.name = "VaultCallError";
+    this.status = status;
+    this.code = code;
+    this.detail = detail;
+    this.method = method;
+    this.path = path;
+  }
+
+  static async from(res: Response, method: string, path: string): Promise<VaultCallError> {
+    const text = await res.text().catch(() => "");
+    let code: string | undefined;
+    let detail = text;
+    try {
+      const body = JSON.parse(text) as Record<string, unknown>;
+      const err = (typeof body.error === "object" && body.error ? body.error : body) as Record<string, unknown>;
+      code = typeof err.type === "string" ? err.type : typeof body.error === "string" ? body.error : undefined;
+      detail = String(err.detail ?? err.message ?? body.message ?? text);
+    } catch {
+      // Not JSON; keep the raw text, bounded below.
+    }
+    return new VaultCallError(res.status, code, detail.slice(0, 200), method, path);
+  }
+}
+
 /** A site this agent can sign in to, as `listBindings` returns it. Never carries a password. */
 export type BindingSummary = {
   readonly id: string;
@@ -61,6 +100,8 @@ export class SaasDriver implements VaultBackend {
   readonly #fetch: typeof globalThis.fetch;
   /** Set by `openSession`; the vault requires both on the fill routes. */
   #session: { id: string; token: string } | undefined;
+  /** Authenticator codes collected with a password, by grant, until used. */
+  readonly #totp = new Map<string, SecretHandle | null>();
 
   constructor(opts: SaasDriverOptions) {
     this.#opts = opts;
@@ -119,7 +160,15 @@ export class SaasDriver implements VaultBackend {
       login_url: string;
       expires_at: string;
       username?: string | null;
-      selectors?: { username?: string | null; password?: string | null; submit?: string | null } | null;
+      selectors?: {
+        username?: string | null;
+        password?: string | null;
+        submit?: string | null;
+        totp?: string | null;
+      } | null;
+      has_totp?: boolean;
+      allowed_hosts?: string[];
+      sso_hosts?: string[];
     }>(
       `/v1/agents/${encodeURIComponent(this.#opts.agentId)}/browser/fills`,
       // The agent's token: the vault requires the fill to name the agent it is
@@ -158,7 +207,22 @@ export class SaasDriver implements VaultBackend {
       ...(sel.username ? { usernameSelector: sel.username } : {}),
       ...(sel.password ? { passwordSelector: sel.password } : {}),
       ...(sel.submit ? { submitSelector: sel.submit } : {}),
+      ...(res.has_totp ? { hasTotp: true } : {}),
+      ...(sel.totp ? { totpSelector: sel.totp } : {}),
+      ...(res.has_totp ? { continueHosts: [...(res.allowed_hosts ?? []), ...(res.sso_hosts ?? [])] } : {}),
     };
+  }
+
+  /**
+   * The authenticator code collected with this grant's password, once. The
+   * vault sends it beside the password (`x-1claw-totp`); it is held as a
+   * handle like the password, and handed over at most once. `null` means the
+   * vault said it could not make one.
+   */
+  consumeTotp(grant: Grant): SecretHandle | null | undefined {
+    const held = this.#totp.get(grant.grantId);
+    this.#totp.delete(grant.grantId);
+    return held;
   }
 
   /**
@@ -210,6 +274,13 @@ export class SaasDriver implements VaultBackend {
     );
     // Read as bytes, never as a string: a string would be interned and live
     // until GC with no way to zero it.
+    const code = res.headers.get("x-1claw-totp");
+    if (code && /^[0-9]{4,10}$/.test(code)) {
+      this.#totp.get(grant.grantId)?.dispose();
+      this.#totp.set(grant.grantId, SecretHandle.adopt(new TextEncoder().encode(code), `totp:${grant.bindingId}`));
+    } else if (res.headers.get("x-1claw-totp-error")) {
+      this.#totp.set(grant.grantId, null);
+    }
     const bytes = new Uint8Array(await res.arrayBuffer());
     return SecretHandle.adopt(bytes, `binding:${grant.bindingId}`);
   }
@@ -253,9 +324,8 @@ export class SaasDriver implements VaultBackend {
     });
     if (!res.ok) {
       // The body may name a binding but never carries secret material; still,
-      // only the status and a bounded reason are surfaced.
-      const reason = await res.text().catch(() => "");
-      throw new Error(`browser bridge vault call failed (${res.status}): ${reason.slice(0, 200)}`);
+      // only the status, the vault's error type and a bounded detail surface.
+      throw await VaultCallError.from(res, method, path);
     }
     return res;
   }

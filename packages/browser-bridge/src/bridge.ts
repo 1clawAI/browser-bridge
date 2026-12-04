@@ -117,7 +117,7 @@ export type BridgeHandle = {
  * The hosted vault refuses bridges below a minimum, so this has to be a real
  * value rather than "unknown" — a version it cannot parse is turned away.
  */
-const BRIDGE_VERSION = "0.3.0";
+const BRIDGE_VERSION = "0.3.1";
 
 /**
  * Binds a backend's registration methods to the core's registration engine.
@@ -491,7 +491,13 @@ export async function startBridge(opts: BridgeOptions): Promise<BridgeHandle> {
           const outcome: FillOutcome = await fills.fill(targetId, decision, selector);
           switch (outcome.status) {
             case "filled":
-              return { status: "filled", bindingId: decision.bindingId };
+              return {
+                status: "filled",
+                bindingId: decision.bindingId,
+                leftLoginPage: outcome.leftLoginPage,
+                passwordFieldShown: outcome.passwordFieldShown,
+                ...(outcome.secondFactor ? { secondFactor: outcome.secondFactor } : {}),
+              };
             case "aborted":
               // The page moved between authorisation and typing. Its own
               // status, not an error: an agent that retries blindly on a stale

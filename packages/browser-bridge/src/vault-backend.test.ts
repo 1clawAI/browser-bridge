@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import type { Capabilities } from "@1claw/browser-bridge-protocol";
 import { CAPABILITY_TOOLS, toolsFor } from "./vault-backend.js";
-import { SaasDriver } from "./drivers/saas.js";
+import { SaasDriver, VaultCallError } from "./drivers/saas.js";
 
 const SAAS: Capabilities = {
   fills: true, registration: false, capture: false, checkout: true, signing: true,
@@ -419,6 +419,70 @@ describe("SaasDriver", () => {
     expect(seen!.headers.authorization).toBe("Bearer agent_test");
     expect(seen!.headers["x-1claw-bridge-credential"]).toBe("bb_test");
     expect(seen!.body).toBeUndefined();
+  });
+
+  it("maps an authenticator binding into the grant with the hosts it may continue on", async () => {
+    const d = openedSession(async () =>
+      grantBody({ has_totp: true, allowed_hosts: ["example.com"], sso_hosts: ["sso.example.com"], selectors: { totp: "#otp" } }),
+    );
+    await d.openSession({ clientId: "c1", bridgeVersion: "0.3.1", protocolVersion: "0.1.0" });
+    expect(await d.authorizeFill(fillReq)).toMatchObject({
+      hasTotp: true, totpSelector: "#otp", continueHosts: ["example.com", "sso.example.com"],
+    });
+  });
+
+  it("holds the code that came with the password and hands it over once", async () => {
+    const d = openedSession(async (url) =>
+      String(url).endsWith("/fills/consume")
+        ? new Response(new Uint8Array([112, 119]), { status: 200, headers: { "x-1claw-totp": "482913" } })
+        : grantBody({ has_totp: true, allowed_hosts: ["example.com"] }),
+    );
+    await d.openSession({ clientId: "c1", bridgeVersion: "0.3.1", protocolVersion: "0.1.0" });
+    const g = (await d.authorizeFill(fillReq)) as Parameters<typeof d.consumeFill>[0];
+    (await d.consumeFill(g)).dispose();
+    const code = d.consumeTotp(g);
+    expect(code?.use((b) => new TextDecoder().decode(b))).toBe("482913");
+    expect(d.consumeTotp(g)).toBeUndefined();
+  });
+
+  it("records that the vault could not make a code, and ignores a malformed one", async () => {
+    let header: Record<string, string> = { "x-1claw-totp-error": "unavailable" };
+    const d = openedSession(async (url) =>
+      String(url).endsWith("/fills/consume")
+        ? new Response(new Uint8Array([1]), { status: 200, headers: header })
+        : grantBody({ has_totp: true }),
+    );
+    await d.openSession({ clientId: "c1", bridgeVersion: "0.3.1", protocolVersion: "0.1.0" });
+    const g = (await d.authorizeFill(fillReq)) as Parameters<typeof d.consumeFill>[0];
+    (await d.consumeFill(g)).dispose();
+    expect(d.consumeTotp(g)).toBeNull();
+    header = { "x-1claw-totp": "not-digits" };
+    const g2 = (await d.authorizeFill(fillReq)) as Parameters<typeof d.consumeFill>[0];
+    (await d.consumeFill(g2)).dispose();
+    expect(d.consumeTotp(g2)).toBeUndefined();
+  });
+
+  it("throws a typed VaultCallError with the status and the vault's error type", async () => {
+    const d = openedSession(async () =>
+      new Response(JSON.stringify({ type: "resource_limit_exceeded", detail: "Vault limit reached (2/2 on free tier)." }), { status: 403 }),
+    );
+    const err = await d.listBindings().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(VaultCallError);
+    const e = err as VaultCallError;
+    expect(e.status).toBe(403);
+    expect(e.code).toBe("resource_limit_exceeded");
+    expect(e.detail).toBe("Vault limit reached (2/2 on free tier).");
+    expect(e.method).toBe("GET");
+    // The old wording is kept for anything matching on it.
+    expect(e.message).toMatch(/^browser bridge vault call failed \(403\)/);
+  });
+
+  it("keeps a non-JSON error body, bounded", async () => {
+    const d = openedSession(async () => new Response("x".repeat(5000), { status: 502 }));
+    const e = (await d.listBindings().catch((x: unknown) => x)) as VaultCallError;
+    expect(e.status).toBe(502);
+    expect(e.code).toBeUndefined();
+    expect(e.detail.length).toBe(200);
   });
 
   it("writes no client-side audit — the vault keeps the chained one", async () => {

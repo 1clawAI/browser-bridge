@@ -31,7 +31,16 @@ export type ToolDefinition = {
 };
 
 export type ToolResult =
-  | { readonly status: "filled"; readonly bindingId: string }
+  | {
+      readonly status: "filled";
+      readonly bindingId: string;
+      /** The page left the login URL after submitting. */
+      readonly leftLoginPage?: boolean;
+      /** A password field is still showing on the page it landed on (a refusal, usually). */
+      readonly passwordFieldShown?: boolean;
+      /** Bindings with an authenticator key: what happened at the code step. Never the code. */
+      readonly secondFactor?: "typed" | "not_asked" | "off_binding_host" | "unavailable";
+    }
   | { readonly status: "denied"; readonly reason: string }
   | { readonly status: "awaiting_approval"; readonly approvalId: string; readonly pollAfterMs: number }
   | { readonly status: "in_progress"; readonly bindingId: string }

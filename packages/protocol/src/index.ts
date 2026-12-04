@@ -122,6 +122,16 @@ export type Grant = {
    * selector is used only when the binding has none.
    */
   readonly passwordSelector?: string;
+  /**
+   * The binding has an authenticator (TOTP) key. After the password page the
+   * bridge follows the sign-in to a code page on the binding's own hosts and
+   * types the current code, which the vault computes; the key never leaves it.
+   */
+  readonly hasTotp?: boolean;
+  /** The code field, when the binding names one; common one-time-code fields otherwise. */
+  readonly totpSelector?: string;
+  /** Hosts the sign-in may continue on (the binding's allowed and SSO hosts). */
+  readonly continueHosts?: readonly string[];
 };
 
 export type Denied = {

@@ -129,6 +129,25 @@ describe("a stock framework client can drive the bridge", () => {
     40_000,
   );
 
+  runPuppeteer(
+    "puppeteer-core's waitForSelector resolves through the gate",
+    async () => {
+      // It used to hang: addBinding, resolveNode and releaseObject were refused.
+      const b = await bridge();
+      try {
+        const browser = await puppeteer.connect({ browserWSEndpoint: b.url });
+        const page = await browser.newPage();
+        await page.goto(origin);
+        const h1 = await page.waitForSelector("h1", { timeout: 10_000 });
+        expect(await h1?.evaluate((el: Element) => el.textContent)).toBe("ok");
+        await browser.disconnect();
+      } finally {
+        await b.close();
+      }
+    },
+    40_000,
+  );
+
   runPlaywright(
     "playwright-core connects, opens a page, and navigates",
     async () => {
