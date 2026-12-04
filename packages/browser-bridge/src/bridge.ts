@@ -117,7 +117,7 @@ export type BridgeHandle = {
  * The hosted vault refuses bridges below a minimum, so this has to be a real
  * value rather than "unknown" — a version it cannot parse is turned away.
  */
-const BRIDGE_VERSION = "0.3.1";
+const BRIDGE_VERSION = "0.3.2";
 
 /**
  * Binds a backend's registration methods to the core's registration engine.
@@ -496,6 +496,7 @@ export async function startBridge(opts: BridgeOptions): Promise<BridgeHandle> {
                 bindingId: decision.bindingId,
                 leftLoginPage: outcome.leftLoginPage,
                 passwordFieldShown: outcome.passwordFieldShown,
+                codeFieldShown: outcome.codeFieldShown,
                 ...(outcome.secondFactor ? { secondFactor: outcome.secondFactor } : {}),
               };
             case "aborted":

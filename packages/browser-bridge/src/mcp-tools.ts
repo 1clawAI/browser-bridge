@@ -38,6 +38,8 @@ export type ToolResult =
       readonly leftLoginPage?: boolean;
       /** A password field is still showing on the page it landed on (a refusal, usually). */
       readonly passwordFieldShown?: boolean;
+      /** A one-time-code field is on the page the fill ended on (the site wants a code). */
+      readonly codeFieldShown?: boolean;
       /** Bindings with an authenticator key: what happened at the code step. Never the code. */
       readonly secondFactor?: "typed" | "not_asked" | "off_binding_host" | "unavailable";
     }

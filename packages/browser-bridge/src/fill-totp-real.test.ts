@@ -107,9 +107,12 @@ class Agent {
 let bridge: BridgeHandle | undefined;
 afterEach(async () => { await bridge?.close(); bridge = undefined; typed.length = 0; });
 
-async function fillWith(loginPath: string) {
+async function fillWith(loginPath: string, opts: { withKey?: boolean } = {}) {
   const backend = new MockVaultDriver({
-    bindings: [{ id: "site", secret: PASSWORD, loginUrl: `${origin}${loginPath}`, allowedHosts: ["127.0.0.1"], totpCode: CODE }],
+    bindings: [{
+      id: "site", secret: PASSWORD, loginUrl: `${origin}${loginPath}`, allowedHosts: ["127.0.0.1"],
+      ...(opts.withKey === false ? {} : { totpCode: CODE }),
+    }],
   });
   bridge = await startBridge({ executablePath: CHROME, backend, host: "127.0.0.1", port: 0, args: ARGS });
   const agent = await Agent.connect(bridge.url);
@@ -149,6 +152,19 @@ describe.skipIf(!HAVE_CHROME)("a fill with an authenticator code on a second pag
     expect(fill).toMatchObject({ status: "filled", secondFactor: "not_asked" });
     expect(typed).toEqual([]);
     expect(who).toBe("ada");
+  }, 120_000);
+
+  it("reports codeFieldShown when the site asks for a code and no key is saved", async () => {
+    const { fill, who } = await fillWith("/login?next=/code", { withKey: false });
+    expect(fill).toMatchObject({ status: "filled", codeFieldShown: true });
+    expect((fill as { secondFactor?: string }).secondFactor).toBeUndefined();
+    expect(typed).toEqual([]);
+    expect(who).toBe("anonymous");
+  }, 120_000);
+
+  it("reports no code field once the code was typed and accepted", async () => {
+    const { fill } = await fillWith("/login?next=/code");
+    expect(fill).toMatchObject({ status: "filled", secondFactor: "typed", codeFieldShown: false });
   }, 120_000);
 
   it("types nothing when the sign-in continues on a host the binding does not name", async () => {

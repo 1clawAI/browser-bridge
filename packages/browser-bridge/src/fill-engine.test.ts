@@ -44,7 +44,7 @@ describe("a successful fill", () => {
     const out = await engine.fill(TARGET, GRANT, "#password");
     expect(out).toMatchObject({ status: "filled" });
     // Only a status and two booleans: nothing a secret could ride in.
-    expect(Object.keys(out).sort()).toEqual(["leftLoginPage", "passwordFieldShown", "status"]);
+    expect(Object.keys(out).sort()).toEqual(["codeFieldShown", "leftLoginPage", "passwordFieldShown", "status"]);
     expect(typeof (out as { leftLoginPage: unknown }).leftLoginPage).toBe("boolean");
     expect(JSON.stringify(out)).not.toContain(PASSWORD);
     expect(sentMethods(transport)).toContain("Input.insertText");

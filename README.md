@@ -557,7 +557,8 @@ never reaches the bridge. After the password, the fill follows the sign-in to
 the code page **only on the binding's own hosts**, types the code and submits.
 The result adds `secondFactor`: `typed`, `not_asked`, `off_binding_host` or
 `unavailable`. The code is held in a `SecretHandle` like the password and is
-never returned.
+never returned. Every fill result also carries `codeFieldShown`: a one-time-code
+field is still on the page, so the site wants a code the fill did not type.
 
 ### Reading data after sign-in
 

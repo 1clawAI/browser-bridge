@@ -58,6 +58,13 @@ export type FillOutcome =
       readonly leftLoginPage: boolean;
       readonly passwordFieldShown: boolean;
       /**
+       * A one-time-code field is showing on the page the fill ended on. With
+       * no authenticator key saved, this is the site asking for a code the
+       * bridge could not type; with one, it usually means the code was
+       * refused. Only the bridge can see this page, so it reports it.
+       */
+      readonly codeFieldShown: boolean;
+      /**
        * Only for bindings with an authenticator key: the code was typed, the
        * site did not ask for one, the next page was not on the binding's
        * hosts (nothing typed), or the vault could not make a code.
@@ -350,11 +357,14 @@ export class FillEngine {
 
       const passwordFieldShown =
         (await this.#eval(sessionId, hasRendered('input[type="password"]')).catch(() => false)) === true;
+      const codeFieldShown =
+        (await this.#eval(sessionId, hasRendered(grant.totpSelector ?? DEFAULT_TOTP_SELECTOR)).catch(() => false)) === true;
 
       return {
         status: "filled",
         leftLoginPage,
         passwordFieldShown,
+        codeFieldShown,
         ...(secondFactor ? { secondFactor } : {}),
       };
     } catch (e) {
