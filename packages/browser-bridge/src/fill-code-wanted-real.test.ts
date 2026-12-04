@@ -283,8 +283,7 @@ describe.skipIf(!HAVE_CHROME)("a sign-in that asks for an emailed code", () => {
     inner.close = async () => { closed = true; };
     await bridge!.close();
     bridge = undefined;
-    const all = await inner.send({ method: "Target.getTargets" });
-    expect(JSON.stringify(all)).not.toContain(sealed);
+    expect(await exists(sealed)).toBe(false);
     expect(closed).toBe(true);
     await closeBrowser();
   }, 120_000);
