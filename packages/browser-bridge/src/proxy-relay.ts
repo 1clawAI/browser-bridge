@@ -76,6 +76,9 @@ export async function startProxyRelay(opts: ProxyOptions): Promise<ProxyRelay> {
     delete headers["proxy-connection"];
     const out = httpRequest(
       {
+        // No pooled connection to the upstream: one that outlives close()
+        // can carry a request with the credentials after the bridge is gone.
+        agent: false,
         host: upHost,
         port: upPort,
         method: req.method,
@@ -87,12 +90,17 @@ export async function startProxyRelay(opts: ProxyOptions): Promise<ProxyRelay> {
         up.pipe(res);
       },
     );
+    out.on("socket", track);
     out.on("error", () => {
       if (!res.headersSent) res.writeHead(502);
       res.end();
     });
     req.pipe(out);
   });
+
+  // Every connection the browser opens, plain HTTP included, so close() ends
+  // them all rather than waiting on keep-alive sockets.
+  server.on("connection", track);
 
   // HTTPS and WebSocket traffic: a CONNECT tunnel through the upstream.
   server.on("connect", (req: IncomingMessage, client: Socket, head: Buffer) => {

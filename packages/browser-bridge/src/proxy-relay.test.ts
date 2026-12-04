@@ -104,6 +104,8 @@ afterEach(async () => {
   bridge = undefined;
   await relay?.close();
   relay = undefined;
+  // Nothing from this test's browser may be counted in the next one.
+  upstream.closeAllConnections();
   seenAuth.length = 0;
   served.length = 0;
 });
