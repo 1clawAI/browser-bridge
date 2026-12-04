@@ -128,6 +128,25 @@ const ALLOWED_METHODS: ReadonlySet<string> = new Set([
   "Network.getCookies",
   "Network.setCookie",
   "Network.deleteCookies",
+  // Playwright's cookie API (context.cookies / addCookies / clearCookies) is
+  // browser-context-wide, so it uses Storage.* rather than the per-target
+  // Network.* calls above. Same cookies, same power as Network.getCookies,
+  // which has been allowed since the first commit. The catch is the
+  // parameter: Storage.* names a browserContextId, so on its own this would
+  // reach any context, including another client's. CdpProxy pins it to the
+  // caller's own context (an absent id is rewritten to it, any other is
+  // refused); the gate alone does not know which context is whose.
+  "Storage.getCookies",
+  "Storage.setCookies",
+  "Storage.clearCookies",
+  // Playwright scrolls an element into view before every click. Geometry
+  // only: it moves the viewport and returns nothing, the same class as
+  // DOM.getBoxModel above. Refused, every Playwright click on an element
+  // below the fold failed.
+  "DOM.scrollIntoViewIfNeeded",
+  // And reads where the element is, to aim the click: the element's quads in
+  // page coordinates. Geometry, like DOM.getBoxModel.
+  "DOM.getContentQuads",
 ]);
 
 /**

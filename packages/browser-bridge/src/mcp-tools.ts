@@ -43,6 +43,21 @@ export type ToolResult =
       /** Bindings with an authenticator key: what happened at the code step. Never the code. */
       readonly secondFactor?: "typed" | "not_asked" | "off_binding_host" | "unavailable";
     }
+  /**
+   * The site asked for a one-time code the bridge cannot make (emailed,
+   * texted, or an authenticator with no key saved). The sign-in is paused in
+   * the bridge; fetch the code and call `submit_code` with this handle before
+   * `expiresAt`. Single use; a refused code comes back with a new handle.
+   */
+  | {
+      readonly status: "code_wanted";
+      readonly bindingId: string;
+      readonly handle: string;
+      readonly expiresAt: number;
+      readonly attemptsLeft: number;
+      readonly leftLoginPage: boolean;
+      readonly passwordFieldShown: boolean;
+    }
   | { readonly status: "denied"; readonly reason: string }
   | { readonly status: "awaiting_approval"; readonly approvalId: string; readonly pollAfterMs: number }
   | { readonly status: "in_progress"; readonly bindingId: string }
@@ -72,6 +87,18 @@ const SCHEMAS: Record<string, Readonly<Record<string, unknown>>> = {
       // let the agent choose the page that receives the credential.
     },
     required: ["binding_id"],
+    additionalProperties: false,
+  },
+  submit_code: {
+    type: "object",
+    properties: {
+      handle: { type: "string", description: "The handle from a code_wanted result." },
+      code: {
+        type: "string",
+        description: "The one-time code the site sent (email, SMS). 1 to 12 letters, digits or dashes.",
+      },
+    },
+    required: ["handle", "code"],
     additionalProperties: false,
   },
   get_fill_status: {
@@ -129,6 +156,8 @@ const DESCRIPTIONS: Record<string, string> = {
   request_fill:
     "Ask 1Claw to type a stored credential into the current login form. Returns only whether it happened — never the credential.",
   get_fill_status: "Check whether a requested fill has completed.",
+  submit_code:
+    "Finish a sign-in that paused with status code_wanted: pass its handle and the one-time code the site sent. The bridge types it into the paused page; you get back the same kind of result as request_fill.",
   request_checkout: "Request a capped, just-in-time card for a checkout flow.",
   request_signature: "Request a signature from a vault-held key.",
   get_approval_status: "Check whether a human has approved a pending request.",
@@ -170,6 +199,8 @@ export async function dispatchTool(
     readonly register?: (siteId: string) => Promise<ToolResult>;
     /** Present only when the backend advertises `capture`. */
     readonly capture?: (siteId: string, targetId: string) => Promise<ToolResult>;
+    /** Finishes a fill paused at code_wanted. Present with `fills`. */
+    readonly submitCode?: (handle: string, code: string) => Promise<ToolResult>;
     readonly observe: () => {
       tabOrigin: string;
       frameOrigin: string;
@@ -197,10 +228,13 @@ export async function dispatchTool(
   const bindingId = typeof args.binding_id === "string" ? args.binding_id : "";
   // Registration and capture are identified by site, not a binding — a
   // registration has none yet, and a capture creates one — so both are exempt.
+  // submit_code names the paused sign-in by its handle, which already belongs
+  // to one binding.
   if (
     !bindingId &&
     name !== "begin_credential_registration" &&
-    name !== "begin_credential_capture"
+    name !== "begin_credential_capture" &&
+    name !== "submit_code"
   ) {
     return { status: "error", message: "binding_id is required" };
   }
@@ -251,6 +285,15 @@ export async function dispatchTool(
       if (!siteId) return { status: "error", message: "site_id is required" };
       if (!targetId) return { status: "error", message: "target_id is required" };
       return ctx.capture(siteId, targetId);
+    }
+
+    case "submit_code": {
+      if (!ctx.submitCode) return { status: "error", message: "submit_code is not available on this backend" };
+      const handle = typeof args.handle === "string" ? args.handle : "";
+      const code = typeof args.code === "string" ? args.code : "";
+      if (!handle) return { status: "error", message: "handle is required" };
+      if (!code) return { status: "error", message: "code is required" };
+      return ctx.submitCode(handle, code);
     }
 
     case "get_registration_status":

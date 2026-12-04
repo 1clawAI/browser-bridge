@@ -142,3 +142,80 @@ describe("a client reaching for another client's target", () => {
     expect(evaluated.kind).toBe("forward");
   });
 });
+
+describe("context-wide commands (Storage.*), for Playwright's cookie API", () => {
+  it("refuses another client's browser context", async () => {
+    const { proxy, transport } = twoClients();
+    const reply = await proxy.handleCommand("client-b", {
+      id: 7,
+      method: "Storage.getCookies",
+      params: { browserContextId: "ctx-a" },
+    });
+    expect(reply.kind).toBe("refuse");
+    expect(transport.sent.some((m) => m.method === "Storage.getCookies")).toBe(false);
+  });
+
+  it("pins an absent context to the caller's own, never the browser default", async () => {
+    const { proxy, transport } = twoClients();
+    for (const method of ["Storage.getCookies", "Storage.setCookies", "Storage.clearCookies"]) {
+      const reply = await proxy.handleCommand("client-b", { id: 8, method, params: {} });
+      expect(reply.kind).toBe("forward");
+      const sent = transport.sent.at(-1)!;
+      expect(sent.method).toBe(method);
+      expect(sent.params?.browserContextId).toBe("ctx-b");
+    }
+  });
+
+  it("allows the caller's own context named explicitly", async () => {
+    const { proxy } = twoClients();
+    const reply = await proxy.handleCommand("client-a", {
+      id: 9,
+      method: "Storage.getCookies",
+      params: { browserContextId: "ctx-a" },
+    });
+    expect(reply.kind).toBe("forward");
+  });
+});
+
+describe("a browser-session alias (Playwright's newCDPSession)", () => {
+  async function alias(proxy: CdpProxy, client: string): Promise<string> {
+    const r = await proxy.handleCommand(client, { id: 1, method: "Target.attachToBrowserTarget" });
+    return (r.message.result as { sessionId: string }).sessionId;
+  }
+
+  it("is answered locally, never forwarded to Chromium's shared browser target", async () => {
+    const { proxy, transport } = twoClients();
+    const sid = await alias(proxy, "client-a");
+    expect(sid).toMatch(/^bridge-browser-/);
+    expect(transport.sent.some((m) => m.method === "Target.attachToBrowserTarget")).toBe(false);
+  });
+
+  it("carries the caller's own confinement: another client's target is still refused", async () => {
+    const { proxy } = twoClients();
+    const aTarget = await aPageOwnedByA(proxy);
+    const sid = await alias(proxy, "client-b");
+    const reply = await proxy.handleCommand("client-b", {
+      id: 2,
+      sessionId: sid,
+      method: "Target.attachToTarget",
+      params: { targetId: aTarget, flatten: true },
+    });
+    expect(reply.kind).toBe("refuse");
+    expect(reply.message.sessionId).toBe(sid);
+  });
+
+  it("belongs to the client that opened it", async () => {
+    const { proxy } = twoClients();
+    const sid = await alias(proxy, "client-a");
+    const reply = await proxy.handleCommand("client-b", { id: 3, sessionId: sid, method: "Target.getTargets" });
+    expect(reply.kind).toBe("refuse");
+  });
+
+  it("still refuses what the gate refuses", async () => {
+    const { proxy, transport } = twoClients();
+    const sid = await alias(proxy, "client-a");
+    const reply = await proxy.handleCommand("client-a", { id: 4, sessionId: sid, method: "Fetch.enable" });
+    expect(reply.kind).toBe("refuse");
+    expect(transport.sent.some((m) => m.method === "Fetch.enable")).toBe(false);
+  });
+});

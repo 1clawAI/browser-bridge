@@ -560,6 +560,43 @@ The result adds `secondFactor`: `typed`, `not_asked`, `off_binding_host` or
 never returned. Every fill result also carries `codeFieldShown`: a one-time-code
 field is still on the page, so the site wants a code the fill did not type.
 
+### Emailed and texted codes: `code_wanted` and `submit_code`
+
+When the site asks for a code the bridge cannot make (one it emailed or texted,
+or an authenticator with no key saved), and the code page is on the binding's
+own hosts, the fill pauses instead of finishing:
+
+```json
+{ "status": "code_wanted", "bindingId": "linkedin", "handle": "…",
+  "expiresAt": 1765000000000, "attemptsLeft": 3,
+  "leftLoginPage": true, "passwordFieldShown": false }
+```
+
+The page the password was typed into stays open inside the bridge, still sealed:
+the agent cannot list it, attach to it or script it, exactly as during the fill.
+Your agent fetches the code itself (from its inbox, say) and hands it back:
+
+```js
+await bridge.callTool("submit_code", { handle, code: "735190" }, observe);
+// or: await bridge.submitCode(handle, "735190");
+```
+
+The bridge types it into the paused page, submits, and answers like
+`request_fill` (`filled`, with `secondFactor: "typed"`). Your agent's own tab
+may have moved on in the meantime (to read mail, say); that is fine, because
+the code goes into the sealed page, never into the agent's.
+
+- The handle works **once** and expires after 5 minutes (`codeWaitMs` on
+  `startBridge` changes that). A late or reused handle is an `error`.
+- A code the site refuses comes back as `code_wanted` again, on a **new**
+  handle, with `attemptsLeft` one lower. After 3 codes the bridge gives up,
+  closes the page and returns `error`.
+- A code is 1 to 12 letters, digits or dashes. Anything else is refused without
+  spending the handle. Codes are never traced or echoed.
+- The page closes on success, refusal, expiry and bridge shutdown.
+- Off the binding's hosts there is no pause: the fill finishes with
+  `codeFieldShown: true` and nothing is typed, as before.
+
 ### Reading data after sign-in
 
 Commands that read request or response bodies (`Network.getResponseBody` and
@@ -613,6 +650,37 @@ client cannot tell you whether a real one is happy.
 await puppeteer.connect({ browserWSEndpoint: bridge.url });
 await chromium.connectOverCDP(bridge.url);
 ```
+
+**Playwright** works for the everyday calls, and a test runs them for real:
+`goto`, `click` (it scrolls the element into view and measures it first),
+`fill` on an ordinary field, `waitForSelector`, and the context cookie API
+(`cookies`, `addCookies`, `clearCookies`). Two details:
+
+- Playwright's cookie API is context-wide (`Storage.*`), so the bridge pins it
+  to your own browser context. Another client's context is refused.
+- `context.newCDPSession(page)` works, which is how you get a page's target id
+  for `request_fill`: `(await cdp.send("Target.getTargetInfo")).targetInfo.targetId`.
+  The browser-level session it opens is answered by the bridge, not Chromium,
+  and carries your confinement. Pass `bridge.currentGeneration(targetId)` as
+  `generation` / `currentGeneration` in your `observe()`; Playwright's own
+  navigations bump it.
+
+Still refused, as they are for every client: request interception and bodies
+(`page.route`, `response.body()`), downloads, tracing, and anything browser-wide.
+
+### Behind a proxy that needs a password
+
+```js
+startBridge({ ..., proxy: { server: "http://proxy.example:8080", username, password } });
+```
+
+`password` can also be an async function (to fetch it from your vault). Chromium
+answers a proxy's sign-in through the Fetch domain, which the bridge refuses to
+every client because `Fetch.enable` sees login bodies in flight. So the bridge
+answers it from outside the browser: it runs a loopback relay that adds
+`Proxy-Authorization` and points Chromium at that. The password never reaches
+the browser or the agent. HTTP proxies only; do not also pass `--proxy-server`
+in `args`.
 
 `examples/agent.mjs` shows the minimal client if you would rather speak gated
 CDP directly.

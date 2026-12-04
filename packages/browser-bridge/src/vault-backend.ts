@@ -84,7 +84,7 @@ export interface VaultBackend {
  * exposes is a type error rather than an oversight.
  */
 export const CAPABILITY_TOOLS: Readonly<Record<keyof Capabilities, readonly string[]>> = {
-  fills: ["request_fill", "get_fill_status"],
+  fills: ["request_fill", "get_fill_status", "submit_code"],
   registration: ["begin_credential_registration", "get_registration_status", "cancel_registration"],
   capture: ["begin_credential_capture"],
   checkout: ["request_checkout"],

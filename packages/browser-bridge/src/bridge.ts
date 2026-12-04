@@ -12,6 +12,7 @@ import { CaptureEngine } from "./capture-engine.js";
 import { buildToolset, dispatchTool, type ToolDefinition, type ToolResult } from "./mcp-tools.js";
 import { PipeCdpTransport } from "./pipe-transport.js";
 import { CdpProxyServer } from "./proxy-server.js";
+import { startProxyRelay, type ProxyOptions } from "./proxy-relay.js";
 import { chooseFillSelector } from "./fill-selector.js";
 import type { SecretHandle } from "./secret-handle.js";
 import type { TraceEvent } from "./trace.js";
@@ -79,6 +80,15 @@ export type BridgeOptions = {
    * want none of it.
    */
   readonly onStep?: (event: TraceEvent) => void;
+  /**
+   * An upstream proxy that needs a username and password. The bridge runs a
+   * loopback relay that adds the credentials and points Chromium at it, so
+   * the proxy's sign-in prompt never reaches the browser or the agent. Do not
+   * also pass `--proxy-server` in `args`.
+   */
+  readonly proxy?: ProxyOptions;
+  /** How long a fill paused at `code_wanted` waits for `submit_code`. Default 5 minutes. */
+  readonly codeWaitMs?: number;
 };
 
 export type BridgeHandle = {
@@ -108,6 +118,17 @@ export type BridgeHandle = {
       currentGeneration: number;
     },
   ): Promise<ToolResult>;
+  /**
+   * The navigation generation the bridge holds for a target: what `observe()`
+   * should report as `generation` / `currentGeneration`. Bumped by the
+   * browser's own navigation events, so a caller cannot otherwise know it.
+   */
+  currentGeneration(targetId: string): number;
+  /**
+   * Finish a fill that came back `code_wanted`. The same as calling the
+   * `submit_code` tool.
+   */
+  submitCode(handle: string, code: string): Promise<ToolResult>;
   close(): Promise<void>;
 };
 
@@ -117,7 +138,7 @@ export type BridgeHandle = {
  * The hosted vault refuses bridges below a minimum, so this has to be a real
  * value rather than "unknown" — a version it cannot parse is turned away.
  */
-const BRIDGE_VERSION = "0.3.3";
+const BRIDGE_VERSION = "0.4.0";
 
 /**
  * Binds a backend's registration methods to the core's registration engine.
@@ -271,13 +292,24 @@ class Generations {
 }
 
 export async function startBridge(opts: BridgeOptions): Promise<BridgeHandle> {
-  const transport =
-    opts.transport ??
-    PipeCdpTransport.launch({
-      executablePath: opts.executablePath,
-      ...(opts.userDataDir !== undefined ? { userDataDir: opts.userDataDir } : {}),
-      ...(opts.args !== undefined ? { args: opts.args } : {}),
-    });
+  if (opts.proxy && (opts.args ?? []).some((a) => a.startsWith("--proxy-server"))) {
+    throw new Error("pass either proxy or --proxy-server in args, not both");
+  }
+  const relay = opts.proxy ? await startProxyRelay(opts.proxy) : undefined;
+  const launchArgs = [...(opts.args ?? []), ...(relay ? [`--proxy-server=${relay.url}`] : [])];
+  let transport: CdpTransport;
+  try {
+    transport =
+      opts.transport ??
+      PipeCdpTransport.launch({
+        executablePath: opts.executablePath,
+        ...(opts.userDataDir !== undefined ? { userDataDir: opts.userDataDir } : {}),
+        ...(launchArgs.length ? { args: launchArgs } : {}),
+      });
+  } catch (e) {
+    await relay?.close();
+    throw e;
+  }
 
   const backend = opts.backend;
 
@@ -384,8 +416,45 @@ export async function startBridge(opts: BridgeOptions): Promise<BridgeHandle> {
     // stderr, not the tool result. The operator needs the reason; the agent
     // must not have it.
     onError: (e) => console.error("[browser-bridge] fill failed:", e),
+    ...(opts.codeWaitMs !== undefined ? { codeWaitMs: opts.codeWaitMs } : {}),
     ...(opts.onStep !== undefined ? { onStep: opts.onStep } : {}),
   });
+
+  /** Binding of each paused sign-in, so a submit_code result can name it. */
+  const pausedBinding = new Map<string, string>();
+  const toToolResult = (bindingId: string, outcome: FillOutcome): ToolResult => {
+    switch (outcome.status) {
+      case "filled":
+        return {
+          status: "filled",
+          bindingId,
+          leftLoginPage: outcome.leftLoginPage,
+          passwordFieldShown: outcome.passwordFieldShown,
+          codeFieldShown: outcome.codeFieldShown,
+          ...(outcome.secondFactor ? { secondFactor: outcome.secondFactor } : {}),
+        };
+      case "code_wanted":
+        pausedBinding.set(outcome.handle, bindingId);
+        return {
+          status: "code_wanted",
+          bindingId,
+          handle: outcome.handle,
+          expiresAt: outcome.expiresAt,
+          attemptsLeft: outcome.attemptsLeft,
+          leftLoginPage: outcome.leftLoginPage,
+          passwordFieldShown: outcome.passwordFieldShown,
+        };
+      case "aborted":
+        return { status: "aborted", reason: outcome.reason };
+      default:
+        return { status: "error", message: outcome.message };
+    }
+  };
+  const submitCode = async (handle: string, code: string): Promise<ToolResult> => {
+    const bindingId = pausedBinding.get(handle) ?? "";
+    pausedBinding.delete(handle);
+    return toToolResult(bindingId, await fills.submitCode(handle, code));
+  };
 
   // A token in the URL path, minted per run. The socket is loopback-only and
   // origin-checked, but a token means a local process that guesses the port
@@ -459,6 +528,7 @@ export async function startBridge(opts: BridgeOptions): Promise<BridgeHandle> {
         // tool must not work in that gap.
         ...(registrations ? { register: (siteId: string) => registrations.register(siteId) } : {}),
         ...(captures ? { capture: (siteId: string, targetId: string) => captures.capture(siteId, targetId) } : {}),
+        submitCode: (handle: string, code: string) => submitCode(handle, code),
         // The executor is the only path from a tool call to a credential, and
         // it returns a status. A tool result that carried the secret would be
         // the shortest way around every control in this package.
@@ -491,14 +561,8 @@ export async function startBridge(opts: BridgeOptions): Promise<BridgeHandle> {
           const outcome: FillOutcome = await fills.fill(targetId, decision, selector);
           switch (outcome.status) {
             case "filled":
-              return {
-                status: "filled",
-                bindingId: decision.bindingId,
-                leftLoginPage: outcome.leftLoginPage,
-                passwordFieldShown: outcome.passwordFieldShown,
-                codeFieldShown: outcome.codeFieldShown,
-                ...(outcome.secondFactor ? { secondFactor: outcome.secondFactor } : {}),
-              };
+            case "code_wanted":
+              return toToolResult(decision.bindingId, outcome);
             case "aborted":
               // The page moved between authorisation and typing. Its own
               // status, not an error: an agent that retries blindly on a stale
@@ -513,12 +577,18 @@ export async function startBridge(opts: BridgeOptions): Promise<BridgeHandle> {
       });
     },
 
+    currentGeneration: (targetId: string) => generations.current(targetId),
+    submitCode,
+
     async close() {
       // Tell the backend before tearing the transport down, so a hosted vault
       // marks the session closed rather than waiting out its TTL.
       await backend.closeSession(sessionId).catch(() => {});
+      // Paused sign-ins hold sealed pages open; close them before the browser goes.
+      await fills.closeAllPaused();
       await server.close();
       await transport.close();
+      await relay?.close();
     },
   };
 }

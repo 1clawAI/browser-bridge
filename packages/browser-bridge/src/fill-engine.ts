@@ -7,6 +7,7 @@ import type { CdpMessage, CdpTransport } from "./cdp-transport.js";
 import type { SecretHandle } from "./secret-handle.js";
 import type { TraceEvent } from "./trace.js";
 import type { VaultBackend } from "./vault-backend.js";
+import { randomBytes } from "node:crypto";
 import { hostAllowed, hostOf } from "./host-match.js";
 
 /**
@@ -71,8 +72,42 @@ export type FillOutcome =
        */
       readonly secondFactor?: "typed" | "not_asked" | "off_binding_host" | "unavailable";
     }
+  /**
+   * The site asked for a one-time code the bridge has no way to make (an
+   * emailed or texted code, or an authenticator with no key saved). The
+   * sign-in is paused, not lost: the page stays open in the bridge, still
+   * sealed from the agent, and `submitCode(handle, code)` finishes it. The
+   * handle works once and expires at `expiresAt` (ms since the epoch).
+   */
+  | {
+      readonly status: "code_wanted";
+      readonly handle: string;
+      readonly expiresAt: number;
+      readonly attemptsLeft: number;
+      readonly leftLoginPage: boolean;
+      readonly passwordFieldShown: boolean;
+    }
   | { readonly status: "aborted"; readonly reason: "generation_stale" | "navigated" }
   | { readonly status: "error"; readonly message: string };
+
+/** How many codes one paused sign-in will take before it gives up. */
+export const MAX_CODE_ATTEMPTS = 3;
+
+/** A code an agent may hand back: what sites send, and nothing that could be script. */
+const CODE_SHAPE = /^[A-Za-z0-9-]{1,12}$/;
+
+/** A sign-in paused at a code page, waiting for `submitCode`. */
+type PendingCode = {
+  readonly fillTarget: string;
+  readonly sessionId: string;
+  readonly bindingId: string;
+  readonly loginUrl: string;
+  readonly continueHosts: readonly string[];
+  readonly codeSelector: string;
+  readonly attempts: number;
+  readonly expiresAt: number;
+  readonly timer: ReturnType<typeof setTimeout>;
+};
 
 export type FillEngineDeps = {
   readonly backend: VaultBackend;
@@ -97,6 +132,8 @@ export type FillEngineDeps = {
   readonly usernameFirstProbeMs?: number;
   /** How long to wait for an authenticator-code field after the password page. */
   readonly totpTimeoutMs?: number;
+  /** How long a sign-in paused at `code_wanted` waits for its code. Default 5 minutes. */
+  readonly codeWaitMs?: number;
   /**
    * Where the real failure goes.
    *
@@ -154,6 +191,8 @@ const RENDER_GRACE_MS = 1_500;
 
 export class FillEngine {
   readonly #deps: FillEngineDeps;
+  /** Paused sign-ins, by handle. Each holds a sealed page open. */
+  readonly #pending = new Map<string, PendingCode>();
 
   constructor(deps: FillEngineDeps) {
     this.#deps = deps;
@@ -176,6 +215,8 @@ export class FillEngine {
     let handle: SecretHandle | undefined;
     let totpHandle: SecretHandle | null | undefined;
     let fillTarget: string | undefined;
+    /** Set when the sign-in pauses for a code: `finally` leaves the page open. */
+    let paused = false;
     try {
       // 2. Type into a target the agent has never had a session on.
       //
@@ -360,6 +401,39 @@ export class FillEngine {
       const codeFieldShown =
         (await this.#eval(sessionId, hasRendered(grant.totpSelector ?? DEFAULT_TOTP_SELECTOR)).catch(() => false)) === true;
 
+      // 10. A code the bridge cannot make: pause rather than give up.
+      //
+      // Only on the binding's own hosts, for the same reason the
+      // authenticator code is: a code typed into whatever page the site
+      // redirected to is a code handed to that page. And only when the bridge
+      // had nothing to type; a code it typed and the site refused is a wrong
+      // key, which no amount of waiting fixes.
+      if (
+        codeFieldShown &&
+        (!grant.hasTotp || secondFactor === "unavailable") &&
+        hostAllowed(await this.#currentUrl(sessionId), continueHosts)
+      ) {
+        const pending = this.#pause({
+          fillTarget,
+          sessionId,
+          bindingId,
+          loginUrl: loginOrigin,
+          continueHosts,
+          codeSelector: grant.totpSelector ?? DEFAULT_TOTP_SELECTOR,
+          attempts: 0,
+        });
+        paused = true;
+        this.#trace(bindingId, "code_wanted", true, "paused for a code the agent supplies");
+        return {
+          status: "code_wanted",
+          handle: pending.handle,
+          expiresAt: pending.expiresAt,
+          attemptsLeft: MAX_CODE_ATTEMPTS,
+          leftLoginPage,
+          passwordFieldShown,
+        };
+      }
+
       return {
         status: "filled",
         leftLoginPage,
@@ -381,8 +455,11 @@ export class FillEngine {
       // moved, or the transport threw — is still live until this runs.
       handle?.dispose();
       totpHandle?.dispose();
-      // The throwaway target goes away with the secret it was created for.
-      if (fillTarget !== undefined) {
+      // The throwaway target goes away with the secret it was created for,
+      // unless the sign-in is paused on it for a code. Then it stays, sealed:
+      // its window is still open, no client was told it exists, and the
+      // pause closes it on submit, expiry or shutdown.
+      if (fillTarget !== undefined && !paused) {
         try {
           await this.#send({ method: "Target.closeTarget", params: { targetId: fillTarget } });
         } catch {
@@ -394,6 +471,132 @@ export class FillEngine {
       gate.closeFillWindow(targetId);
       this.#trace(bindingId, "closed", true);
     }
+  }
+
+  /**
+   * Finish a sign-in that paused at `code_wanted`, with the code the agent
+   * fetched (from email, say). The code is the agent's own, not a secret
+   * from it, but it is still never traced or echoed.
+   *
+   * The agent's own tab may have moved since the pause (it went to read its
+   * mail), and that is fine: the code goes into the bridge's sealed page,
+   * never the agent's. What is re-checked is that page: still on the
+   * binding's hosts, still asking for a code.
+   */
+  async submitCode(handle: string, code: string): Promise<FillOutcome> {
+    const value = code.trim();
+    if (!CODE_SHAPE.test(value)) {
+      // Not consumed: a malformed code is a mistake, not an attempt.
+      return { status: "error", message: "the code must be 1 to 12 letters, digits or dashes" };
+    }
+    const p = this.#pending.get(handle);
+    if (!p) {
+      return { status: "error", message: "no sign-in is waiting on that handle (it was used, it expired, or it never existed)" };
+    }
+    // Single use from here, whatever happens next.
+    this.#pending.delete(handle);
+    clearTimeout(p.timer);
+    const attempts = p.attempts + 1;
+    let keep = false;
+    try {
+      const here = await this.#currentUrl(p.sessionId);
+      if (!hostAllowed(here, p.continueHosts)) {
+        this.#trace(p.bindingId, "host_check", false, `the code page moved off the binding's hosts: ${safeHost(here)}`);
+        return { status: "error", message: "the sign-in moved to a host this site does not name" };
+      }
+      if (!(await this.#waitForSelector(p.sessionId, p.codeSelector, 3_000))) {
+        this.#trace(p.bindingId, "code_field", false, "no code field any more");
+        return { status: "error", message: "the site is no longer asking for a code" };
+      }
+      const focused = await this.#eval(
+        p.sessionId,
+        `(() => { const el = ${pick(p.codeSelector)};
+                  if (!el) return false; el.focus(); el.select?.(); return document.activeElement === el; })()`,
+      );
+      if (focused !== true) return { status: "error", message: "could not focus the code field" };
+      // Clear what an earlier, refused attempt left in the field.
+      await this.#eval(p.sessionId, `(() => { const el = document.activeElement; if (el && "value" in el) el.value = ""; return true; })()`);
+      await this.#send({ sessionId: p.sessionId, method: "Input.insertText", params: { text: value } });
+      this.#trace(p.bindingId, "type_code", true, p.codeSelector);
+      const mark = await this.#submit(p.sessionId, p.codeSelector);
+      await this.#waitForNavigation(p.sessionId, here, this.#deps.submitTimeoutMs ?? 10_000, mark);
+      this.#trace(p.bindingId, "settle_code", true, await this.#currentUrl(p.sessionId), await this.#screenshot(p.sessionId));
+
+      const now = await this.#currentUrl(p.sessionId);
+      const leftLoginPage = now !== "" && now !== p.loginUrl;
+      const passwordFieldShown =
+        (await this.#eval(p.sessionId, hasRendered('input[type="password"]')).catch(() => false)) === true;
+      const codeFieldShown =
+        (await this.#eval(p.sessionId, hasRendered(p.codeSelector)).catch(() => false)) === true;
+
+      if (codeFieldShown && hostAllowed(now, p.continueHosts)) {
+        // Still asking: a wrong code, usually. Another try, on a new handle.
+        if (attempts >= MAX_CODE_ATTEMPTS) {
+          this.#trace(p.bindingId, "code_refused", false, `gave up after ${attempts} codes`);
+          return { status: "error", message: `the site did not accept the code after ${attempts} attempts` };
+        }
+        const again = this.#pause({ ...p, attempts });
+        keep = true;
+        return {
+          status: "code_wanted",
+          handle: again.handle,
+          expiresAt: again.expiresAt,
+          attemptsLeft: MAX_CODE_ATTEMPTS - attempts,
+          leftLoginPage,
+          passwordFieldShown,
+        };
+      }
+      return { status: "filled", leftLoginPage, passwordFieldShown, codeFieldShown, secondFactor: "typed" };
+    } catch (e) {
+      this.#deps.onError?.(e);
+      this.#trace(p.bindingId, "error", false, e instanceof Error ? e.message : "unknown error");
+      return { status: "error", message: "the code could not be submitted" };
+    } finally {
+      if (!keep) await this.#closePaused(p);
+    }
+  }
+
+  /** Close every paused sign-in. For bridge shutdown. */
+  async closeAllPaused(): Promise<void> {
+    const all = [...this.#pending.values()];
+    this.#pending.clear();
+    for (const p of all) {
+      clearTimeout(p.timer);
+      await this.#closePaused(p);
+    }
+  }
+
+  /** How many sign-ins are paused. For tests and diagnostics. */
+  get pausedCount(): number {
+    return this.#pending.size;
+  }
+
+  #pause(
+    p: Omit<PendingCode, "expiresAt" | "timer">,
+  ): { handle: string; expiresAt: number } {
+    const handle = randomBytes(24).toString("base64url");
+    const wait = this.#deps.codeWaitMs ?? 5 * 60_000;
+    const expiresAt = Date.now() + wait;
+    const timer = setTimeout(() => {
+      const still = this.#pending.get(handle);
+      if (!still) return;
+      this.#pending.delete(handle);
+      this.#trace(still.bindingId, "code_expired", false, "no code arrived in time");
+      void this.#closePaused(still);
+    }, wait);
+    timer.unref?.();
+    this.#pending.set(handle, { ...p, expiresAt, timer });
+    return { handle, expiresAt };
+  }
+
+  async #closePaused(p: PendingCode): Promise<void> {
+    try {
+      await this.#send({ method: "Target.closeTarget", params: { targetId: p.fillTarget } });
+    } catch {
+      // Untidy, not unsafe: the window below still shuts the agent out of it.
+    }
+    this.#deps.gate.closeFillWindow(p.fillTarget);
+    this.#trace(p.bindingId, "closed", true);
   }
 
   /** Create the throwaway target the credential is typed into. */
@@ -411,11 +614,20 @@ export class FillEngine {
    * closing a moment early.
    */
   /** Wait for the page to leave `from`. True if it did before the deadline. */
-  async #waitForNavigation(sessionId: string, from: string, timeoutMs: number): Promise<boolean> {
+  async #waitForNavigation(sessionId: string, from: string, timeoutMs: number, docMark?: string): Promise<boolean> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       const now = await this.#currentUrl(sessionId).catch(() => from);
       if (now !== from && now !== "") return true;
+      // Same URL, new document: the marked one is gone.
+      if (docMark !== undefined) {
+        const still = await this.#eval(
+          sessionId,
+          `document.readyState !== "loading" && document.documentElement.dataset.oneclawDoc === ${JSON.stringify(docMark)}`,
+        ).catch(() => true);
+        const loaded = await this.#eval(sessionId, `document.readyState !== "loading"`).catch(() => false);
+        if (still === false && loaded === true) return true;
+      }
       await new Promise((r) => setTimeout(r, 100));
     }
     return false;
@@ -469,7 +681,16 @@ export class FillEngine {
    * validation and fires the submit handler where `submit()` would skip both.
    * The dataset guard stops the two paths submitting twice.
    */
-  async #submit(sessionId: string, selector: string, submitSelector?: string): Promise<void> {
+  async #submit(sessionId: string, selector: string, submitSelector?: string): Promise<string> {
+    // Mark this document. The fallback below acts only on the document it
+    // marked: a page that submitted on Enter and came straight back with the
+    // same form (a refused code, redirected to the same URL) is a new
+    // document, and submitting *its* empty form posted an empty code (seen
+    // in the code_wanted tests). The mark is also how a caller tells the
+    // page was replaced when the URL did not change.
+    const docMark = randomBytes(9).toString("base64url");
+    await this.#eval(sessionId, `(() => { document.documentElement.dataset.oneclawDoc = ${JSON.stringify(docMark)}; return true; })()`)
+      .catch(() => undefined);
     // A named submit button is the reliable path for forms that need the
     // button's own click — an ASP.NET WebForms login posts back through the
     // button, and a bare form.submit() omits it and never authenticates. Click
@@ -480,7 +701,7 @@ export class FillEngine {
         `(() => { const b = ${pick(submitSelector)};
                   if (!b) return false; b.click(); return true; })()`,
       );
-      if (clicked === true) return;
+      if (clicked === true) return docMark;
     }
     // Mark the form when it submits by any route. Enter submits it natively,
     // and the fallback below must not submit it again: on a slow page that
@@ -515,7 +736,8 @@ export class FillEngine {
     // failed evaluation here means there is nothing left to submit.
     await this.#eval(
       sessionId,
-      `(() => { const el = ${pick(selector)};
+      `(() => { if (document.documentElement.dataset.oneclawDoc !== ${JSON.stringify(docMark)}) return false;
+                const el = ${pick(selector)};
                 const f = el && el.form;
                 if (f && !f.dataset.oneclawSubmitted) {
                   f.dataset.oneclawSubmitted = "1";
@@ -523,6 +745,7 @@ export class FillEngine {
                 }
                 return true; })()`,
     ).catch(() => undefined);
+    return docMark;
   }
 
   /**

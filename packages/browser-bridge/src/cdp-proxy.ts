@@ -1,6 +1,7 @@
 // Copyright (C) 2026 1Claw
 // SPDX-License-Identifier: Apache-2.0
 
+import { randomUUID } from "node:crypto";
 import { CdpGate, redactEventForAgent, type CdpDecision } from "./cdp-policy.js";
 import type { CdpMessage, CdpTransport } from "./cdp-transport.js";
 
@@ -66,6 +67,19 @@ export class CdpProxy {
   /** Clients that asked to auto-attach, answered locally. */
   readonly #autoAttaching = new Set<ClientId>();
   /**
+   * Browser-session aliases handed out for Target.attachToBrowserTarget.
+   *
+   * Playwright's `context.newCDPSession(page)` opens a browser-level session
+   * first and attaches to the page through it. Forwarded, that would be a
+   * second root connection to Chromium with its own routing to reason about.
+   * Answered here instead: the id is ours, and a command on it is handled
+   * exactly as the same command on the client's root connection, through the
+   * same ownership check and gate.
+   */
+  readonly #browserSessions = new Map<string, ClientId>();
+  /** targetId → the alias an attach to it was issued on, while in flight. */
+  readonly #aliasAttaches = new Map<string, { alias: string; clientId: ClientId }>();
+  /**
    * sessionId → the client that attached it.
    *
    * Event delivery was `for (const [, sink] of this.#sinks) sink(evt)` — an
@@ -96,6 +110,9 @@ export class CdpProxy {
   unregister(clientId: ClientId): void {
     this.#discovering.delete(clientId);
     this.#autoAttaching.delete(clientId);
+    for (const [alias, owner] of this.#browserSessions) {
+      if (owner === clientId) this.#browserSessions.delete(alias);
+    }
     this.#contexts.delete(clientId);
     this.#sinks.delete(clientId);
     // Otherwise a later client could inherit a departed client's sessions.
@@ -142,6 +159,30 @@ export class CdpProxy {
       return this.#refuse(msg, "malformed command: no method");
     }
 
+    // A command on a browser-session alias is a root command in every respect
+    // but the sessionId on its reply.
+    if (typeof msg.sessionId === "string" && this.#browserSessions.has(msg.sessionId)) {
+      if (this.#browserSessions.get(msg.sessionId) !== clientId) {
+        return this.#refuse(msg, "session belongs to another client");
+      }
+      const { sessionId: alias, ...asRoot } = msg;
+      // Chromium announces an attach on the connection that issued it, which
+      // for us is the root. The client expects it on the alias, as it would
+      // from a real browser session; on the root, Playwright reads it as a
+      // page it has not seen and builds a duplicate. #fanOutEvent reroutes it.
+      const attaching =
+        asRoot.method === "Target.attachToTarget" && typeof asRoot.params?.targetId === "string"
+          ? asRoot.params.targetId
+          : undefined;
+      if (attaching !== undefined) this.#aliasAttaches.set(attaching, { alias, clientId });
+      try {
+        const reply = await this.handleCommand(clientId, asRoot);
+        return { ...reply, message: { ...reply.message, sessionId: alias } };
+      } finally {
+        if (attaching !== undefined) this.#aliasAttaches.delete(attaching);
+      }
+    }
+
     // Answer the framework attach handshake here rather than forwarding it.
     //
     // Puppeteer and Playwright open a connection by asking the browser to
@@ -174,9 +215,29 @@ export class CdpProxy {
     const confined = this.#refuseIfNotOwned(clientId, msg);
     if (confined) return confined;
 
+    // Storage.* is context-wide and names its context in the params. Pin it to
+    // the caller's own: an absent browserContextId means "my default context"
+    // to a framework (Playwright sends none for the context it adopted), and
+    // the default context here is the client's, exactly as Target.createTarget
+    // is filled in below. Any other id is someone else's cookies.
+    if (msg.method.startsWith("Storage.")) {
+      const own = this.#contexts.get(clientId);
+      const named = msg.params?.browserContextId;
+      if (own === undefined || (named !== undefined && named !== own)) {
+        return this.#refuse(msg, "browser context belongs to another client");
+      }
+      return this.#forward(clientId, { ...msg, params: { ...(msg.params ?? {}), browserContextId: own } }, msg.method);
+    }
+
+    return this.#forward(clientId, msg, msg.method);
+  }
+
+  /** Judge a command that has passed the ownership checks, and send it on. */
+  async #forward(clientId: ClientId, msg: CdpMessage, method: string): Promise<ProxyReply> {
+
     const targetId = this.#targetOf(msg);
     const decision: CdpDecision = this.#gate.evaluateCommand({
-      method: msg.method,
+      method,
       ...(targetId !== undefined ? { targetId } : {}),
       ...(msg.params !== undefined ? { params: msg.params } : {}),
     });
@@ -443,6 +504,14 @@ export class CdpProxy {
         // there is nothing to do and nothing to pass on.
         return ok({});
 
+      case "Target.attachToBrowserTarget": {
+        // See #browserSessions. Never forwarded: Chromium's browser target is
+        // shared by every client, and this alias is not.
+        const alias = `bridge-browser-${randomUUID()}`;
+        this.#browserSessions.set(alias, clientId);
+        return ok({ sessionId: alias });
+      }
+
       case "Runtime.runIfWaitingForDebugger":
         // Nothing is ever waiting. Puppeteer asks for auto-attach with
         // `waitForDebuggerOnStart`, and that request is answered here and never
@@ -493,6 +562,11 @@ export class CdpProxy {
       kind: "refuse",
       message: {
         ...(msg.id !== undefined ? { id: msg.id } : {}),
+        // On the session the command came on. A client routes a reply by its
+        // session; Playwright asserts on one that arrives on the root with an
+        // id the root never sent, so a refusal without this was a crash in
+        // the client instead of an error it could handle.
+        ...(typeof msg.sessionId === "string" ? { sessionId: msg.sessionId } : {}),
         error: { code: METHOD_NOT_FOUND, message },
       },
     };
@@ -507,6 +581,26 @@ export class CdpProxy {
    */
   #fanOutEvent(evt: CdpMessage): void {
     if (!evt.method) return;
+    // An attach issued on a browser-session alias: owned before it is
+    // announced (the client sends on the new session as soon as it hears of
+    // it), and announced on the alias, to that client only.
+    if (evt.method === "Target.attachedToTarget" && evt.sessionId === undefined) {
+      const p = evt.params as { sessionId?: unknown; targetInfo?: { targetId?: unknown } } | undefined;
+      const tid = p?.targetInfo?.targetId;
+      const pending = typeof tid === "string" ? this.#aliasAttaches.get(tid) : undefined;
+      if (pending && typeof p?.sessionId === "string") {
+        this.#sessionTargets.set(p.sessionId, tid as string);
+        this.#sessionOwners.set(p.sessionId, pending.clientId);
+        this.#sinks.get(pending.clientId)?.({ ...evt, sessionId: pending.alias });
+        return;
+      }
+      // The bridge's own attach to its fill (or capture) page. No client
+      // created that page, so no client is told of it: Playwright adopts
+      // every page it hears announced, and then sends commands to a session
+      // that is, correctly, refused. The gate already windows the page; this
+      // keeps it out of the client's view as well.
+      if (typeof tid === "string" && !this.#targetContexts.has(tid)) return;
+    }
     // Same resolution as commands: events from an attached session carry
     // sessionId at the top level, so reading only params.targetId made
     // per-target suppression inert and left only the global never-forward list.

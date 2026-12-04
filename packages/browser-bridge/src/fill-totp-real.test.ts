@@ -183,9 +183,11 @@ describe.skipIf(!HAVE_CHROME)("a fill with an authenticator code on a second pag
     expect(who).toBe("ada");
   }, 120_000);
 
-  it("reports codeFieldShown when the site asks for a code and no key is saved", async () => {
+  it("pauses with code_wanted when the site asks for a code and no key is saved", async () => {
+    // Since 0.4.0: rather than finishing with codeFieldShown, the sign-in
+    // waits for submit_code (fill-code-wanted-real.test.ts covers the rest).
     const { fill, who } = await fillWith("/login?next=/code", { withKey: false });
-    expect(fill).toMatchObject({ status: "filled", codeFieldShown: true });
+    expect(fill).toMatchObject({ status: "code_wanted", attemptsLeft: 3 });
     expect((fill as { secondFactor?: string }).secondFactor).toBeUndefined();
     expect(typed).toEqual([]);
     expect(who).toBe("anonymous");
