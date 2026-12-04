@@ -594,6 +594,23 @@ export class CdpProxy {
         this.#sinks.get(pending.clientId)?.({ ...evt, sessionId: pending.alias });
         return;
       }
+      // An attach the bridge made on a client's behalf (auto-attach after
+      // Target.createTarget). Chromium's event can reach the client before
+      // the attach reply reaches us, and the client uses the session the
+      // moment it hears of it, so ownership is recorded here as well, from
+      // the page's browser context: a page in a client's own context is that
+      // client's, whoever's reply arrives first. (CI 12-04, macOS: Playwright's
+      // newPage got "session belongs to another client" on its own page.)
+      const ctxOfTarget = typeof tid === "string" ? this.#targetContexts.get(tid) : undefined;
+      if (ctxOfTarget !== undefined && typeof p?.sessionId === "string" && !this.#sessionOwners.has(p.sessionId)) {
+        for (const [client, ctx] of this.#contexts) {
+          if (ctx === ctxOfTarget) {
+            this.#sessionTargets.set(p.sessionId, tid as string);
+            this.#sessionOwners.set(p.sessionId, client);
+            break;
+          }
+        }
+      }
       // The bridge's own attach to its fill (or capture) page. No client
       // created that page, so no client is told of it: Playwright adopts
       // every page it hears announced, and then sends commands to a session

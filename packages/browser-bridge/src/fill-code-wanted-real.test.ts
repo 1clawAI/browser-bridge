@@ -178,8 +178,16 @@ async function whoIs(session: string): Promise<string> {
 
 /** Whether the browser still has this target, asked of Chromium directly. */
 async function exists(targetId: string): Promise<boolean> {
-  const all = await transport!.inner.send({ method: "Target.getTargets" });
-  return ((all.result as { targetInfos: { targetId: string }[] }).targetInfos ?? []).some((t) => t.targetId === targetId);
+  // Target.closeTarget answers before Chromium drops the target from
+  // getTargets, so a closed page can still be listed for a moment (CI 12-04,
+  // Ubuntu). Give it up to two seconds to go; a page that stays is open.
+  for (let i = 0; i < 20; i++) {
+    const all = await transport!.inner.send({ method: "Target.getTargets" });
+    const listed = ((all.result as { targetInfos: { targetId: string }[] }).targetInfos ?? []).some((t) => t.targetId === targetId);
+    if (!listed) return false;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return true;
 }
 
 describe.skipIf(!HAVE_CHROME)("a sign-in that asks for an emailed code", () => {
