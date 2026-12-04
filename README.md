@@ -542,6 +542,13 @@ which usually means the site refused the sign-in. Neither is the URL, which can
 carry tokens. Open or reload your own tab to see the signed-in page; a tab that
 was already open is not told about the fill.
 
+### Username-first sign-in
+
+When the binding has a username and no password field appears after typing it,
+the page is treated as username-first: the bridge submits the username and
+waits for the password field, whether the site navigates or reveals it in
+place. The next page must still be on the binding's hosts, or nothing is typed.
+
 ### Authenticator codes
 
 A binding can carry a site's authenticator (TOTP) key in the vault. The vault

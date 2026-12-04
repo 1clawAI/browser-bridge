@@ -28,6 +28,8 @@ export type MockBinding = {
   readonly ssoHosts?: readonly string[];
   /** A fixed authenticator code, standing in for the vault computing one. */
   readonly totpCode?: string;
+  readonly username?: string;
+  readonly usernameSelector?: string;
   readonly totpSelector?: string;
 };
 
@@ -176,12 +178,11 @@ export class MockVaultDriver implements VaultBackend {
       loginUrl: binding.loginUrl,
       expiresAt: new Date(now + this.#grantTtlMs).toISOString(),
       generation: req.generation,
+      continueHosts: [...binding.allowedHosts, ...(binding.ssoHosts ?? [])],
+      ...(binding.username ? { username: binding.username } : {}),
+      ...(binding.usernameSelector ? { usernameSelector: binding.usernameSelector } : {}),
       ...(binding.totpCode
-        ? {
-            hasTotp: true,
-            continueHosts: [...binding.allowedHosts, ...(binding.ssoHosts ?? [])],
-            ...(binding.totpSelector ? { totpSelector: binding.totpSelector } : {}),
-          }
+        ? { hasTotp: true, ...(binding.totpSelector ? { totpSelector: binding.totpSelector } : {}) }
         : {}),
     };
   }

@@ -130,7 +130,11 @@ export type Grant = {
   readonly hasTotp?: boolean;
   /** The code field, when the binding names one; common one-time-code fields otherwise. */
   readonly totpSelector?: string;
-  /** Hosts the sign-in may continue on (the binding's allowed and SSO hosts). */
+  /**
+   * Hosts the sign-in may continue on (the binding's allowed and SSO hosts):
+   * a password page after a username-first page, a code page after the
+   * password. Absent means the login URL's own host only.
+   */
   readonly continueHosts?: readonly string[];
 };
 

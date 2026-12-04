@@ -139,7 +139,7 @@ describe("a stock framework client can drive the bridge", () => {
         const page = await browser.newPage();
         await page.goto(origin);
         const h1 = await page.waitForSelector("h1", { timeout: 10_000 });
-        expect(await h1?.evaluate((el: Element) => el.textContent)).toBe("ok");
+        expect(await h1?.evaluate((el: unknown) => (el as { textContent: string | null }).textContent)).toBe("ok");
         await browser.disconnect();
       } finally {
         await b.close();

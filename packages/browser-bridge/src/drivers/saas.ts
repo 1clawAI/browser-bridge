@@ -209,7 +209,10 @@ export class SaasDriver implements VaultBackend {
       ...(sel.submit ? { submitSelector: sel.submit } : {}),
       ...(res.has_totp ? { hasTotp: true } : {}),
       ...(sel.totp ? { totpSelector: sel.totp } : {}),
-      ...(res.has_totp ? { continueHosts: [...(res.allowed_hosts ?? []), ...(res.sso_hosts ?? [])] } : {}),
+      // Where a sign-in may continue (a password page after the username, a
+      // code page after the password). Absent on older vaults; the fill then
+      // stays on the login URL's own host.
+      ...(res.allowed_hosts ? { continueHosts: [...res.allowed_hosts, ...(res.sso_hosts ?? [])] } : {}),
     };
   }
 

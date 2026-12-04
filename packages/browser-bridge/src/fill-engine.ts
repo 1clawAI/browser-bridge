@@ -7,7 +7,7 @@ import type { CdpMessage, CdpTransport } from "./cdp-transport.js";
 import type { SecretHandle } from "./secret-handle.js";
 import type { TraceEvent } from "./trace.js";
 import type { VaultBackend } from "./vault-backend.js";
-import { hostAllowed } from "./host-match.js";
+import { hostAllowed, hostOf } from "./host-match.js";
 
 /**
  * Types a credential into a page.
@@ -86,6 +86,8 @@ export type FillEngineDeps = {
   readonly readyTimeoutMs?: number;
   /** How long to let a submitted login finish before the page is closed. */
   readonly submitTimeoutMs?: number;
+  /** How long to look for the password field before treating the page as username-first. */
+  readonly usernameFirstProbeMs?: number;
   /** How long to wait for an authenticator-code field after the password page. */
   readonly totpTimeoutMs?: number;
   /**
@@ -195,7 +197,8 @@ export class FillEngine {
 
       // 4. The binding's URL, not the agent's.
       await this.#send({ sessionId, method: "Page.navigate", params: { url: grant.loginUrl } });
-      const loginOrigin = await this.#currentUrl(sessionId);
+      let loginOrigin = await this.#currentUrl(sessionId);
+      const continueHosts = grant.continueHosts ?? [hostOf(grant.loginUrl) ?? ""];
       this.#trace(bindingId, "navigate", true, safeHost(grant.loginUrl), await this.#screenshot(sessionId));
 
       // 5. Navigation bumps the generation, so this catches both a page that
@@ -218,6 +221,28 @@ export class FillEngine {
         if (currentGeneration(targetId) !== grant.generation) {
           this.#trace(bindingId, "generation_check", false, "stale after typing the username");
           return { status: "aborted", reason: "navigated" };
+        }
+
+        // Username-first sign-in (Google, Microsoft, many banks): no password
+        // field yet, so submit the username and wait for the password page.
+        // That page may be a navigation or the same page re-rendered; either
+        // way it must still be on the binding's own hosts before anything
+        // secret is typed.
+        if (!(await this.#waitForSelector(sessionId, selector, this.#deps.usernameFirstProbeMs ?? 1_500))) {
+          const before = await this.#currentUrl(sessionId);
+          await this.#submit(sessionId, grant.usernameSelector);
+          this.#trace(bindingId, "submit_username", true, "username-first page");
+          await this.#waitForNavigation(sessionId, before, 3_000);
+          const now = await this.#currentUrl(sessionId);
+          if (!hostAllowed(now, continueHosts)) {
+            this.#trace(bindingId, "host_check", false, `left the binding's hosts: ${safeHost(now)}`);
+            return { status: "error", message: "the sign-in moved to a host this site does not name" };
+          }
+          if (currentGeneration(targetId) !== grant.generation) {
+            this.#trace(bindingId, "generation_check", false, "stale after the username page");
+            return { status: "aborted", reason: "navigated" };
+          }
+          loginOrigin = now;
         }
       }
 
@@ -292,7 +317,7 @@ export class FillEngine {
         totpHandle = this.#deps.backend.consumeTotp?.(grant);
         const here = await this.#currentUrl(sessionId);
         const totpSelector = grant.totpSelector ?? DEFAULT_TOTP_SELECTOR;
-        if (!hostAllowed(here, grant.continueHosts ?? [])) {
+        if (!hostAllowed(here, continueHosts)) {
           secondFactor = "off_binding_host";
           this.#trace(bindingId, "totp", false, `not on the binding's hosts: ${safeHost(here)}`);
         } else if (currentGeneration(targetId) !== grant.generation) {
