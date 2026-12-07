@@ -1,12 +1,13 @@
 // Copyright (C) 2026 1Claw
 // SPDX-License-Identifier: Apache-2.0
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FillRequest, Grant } from "@1claw/browser-bridge-protocol";
 import { startBridge, type BridgeHandle } from "./bridge.js";
 import { CdpGate } from "./cdp-policy.js";
 import { FakeCdpTransport } from "./cdp-transport.js";
 import { SecretHandle } from "./secret-handle.js";
+import type { TraceEvent } from "./trace.js";
 import type { VaultBackend } from "./vault-backend.js";
 
 /**
@@ -320,5 +321,96 @@ describe("the secret's lifetime in this process", () => {
     expect(`${handle}`).not.toContain(PASSWORD);
     expect(Object.keys(handle)).toHaveLength(0);
     handle.dispose?.();
+  });
+});
+
+describe("a credential that ends up inside an error", () => {
+  // Reported against 0.4.0: an error carrying a credential was handed whole to
+  // console.error and its message copied into the trace. Neither reaches the
+  // agent, but both are files on the operator's disk.
+  async function failingFill() {
+    const transport = new FakeCdpTransport();
+    const back = backend();
+    (back as { consumeFill: unknown }).consumeFill = async () => {
+      const e = new Error(`vault said no for ${PASSWORD}`);
+      (e as { detail?: string }).detail = PASSWORD;
+      throw e;
+    };
+    const events: TraceEvent[] = [];
+    const logged: unknown[][] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      logged.push(args);
+    });
+    try {
+      bridge = await startBridge({
+        executablePath: "/nonexistent",
+        host: "127.0.0.1",
+        port: 0,
+        transport,
+        backend: back,
+        onStep: (e) => events.push(e),
+      });
+      const result = await bridge.callTool(
+        "request_fill",
+        { binding_id: "b1", target_id: TARGET, selector: "#password" },
+        truth,
+      );
+      return { result, events, logged };
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  it("is not written to the operator log", async () => {
+    const { result, logged } = await failingFill();
+    expect(result.status).toBe("error");
+    // The failure is still reported, or an operator would see nothing at all.
+    expect(logged.length).toBeGreaterThan(0);
+    for (const args of logged) {
+      for (const arg of args) {
+        // A string only. An error object would be printed with its message and
+        // its own properties by any real console.
+        expect(typeof arg).toBe("string");
+        expect(String(arg)).not.toContain(PASSWORD);
+      }
+    }
+  });
+
+  it("is not written to the trace", async () => {
+    const { events } = await failingFill();
+    const failure = events.find((e) => e.step === "error");
+    expect(failure).toBeDefined();
+    for (const e of events) expect(e.detail ?? "").not.toContain(PASSWORD);
+  });
+});
+
+describe("a login page that sends the browser somewhere else", () => {
+  it("does not get the credential typed into where it landed", async () => {
+    // The binding names app.example.com. The site (or whoever answers for it)
+    // redirects the login URL to a host the binding never named, serving a
+    // form with the same field. Before 0.4.1 the password was typed there.
+    const { bridge, transport, back } = await arm();
+    transport.redirectTo = "https://login.evil.test/login";
+    const result = await bridge.callTool(
+      "request_fill",
+      { binding_id: "b1", target_id: TARGET, selector: "#password" },
+      truth,
+    );
+    expect(back.asked).toHaveLength(1);
+    expect(result.status).not.toBe("filled");
+    expect(typedText(transport)).toEqual([]);
+  });
+
+  it("still fills when the page stays on the binding's host", async () => {
+    // The control for the test above: without it, a check that refused
+    // everything would pass.
+    const { bridge, transport } = await arm();
+    const result = await bridge.callTool(
+      "request_fill",
+      { binding_id: "b1", target_id: TARGET, selector: "#password" },
+      truth,
+    );
+    expect(result.status).toBe("filled");
+    expect(typedText(transport)).toEqual([PASSWORD]);
   });
 });

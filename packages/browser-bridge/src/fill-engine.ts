@@ -1,6 +1,7 @@
 // Copyright (C) 2026 1Claw
 // SPDX-License-Identifier: Apache-2.0
 
+import { describeError } from "./safe-error.js";
 import type { Grant } from "@1claw/browser-bridge-protocol";
 import type { CdpGate } from "./cdp-policy.js";
 import type { CdpMessage, CdpTransport } from "./cdp-transport.js";
@@ -249,6 +250,16 @@ export class FillEngine {
       const continueHosts = grant.continueHosts ?? [hostOf(grant.loginUrl) ?? ""];
       this.#trace(bindingId, "navigate", true, safeHost(grant.loginUrl), await this.#screenshot(sessionId));
 
+      // Where the navigation actually ended up. `login_url` is the binding's,
+      // but the site decides what it redirects to, and a login page that
+      // forwards to another host would otherwise have the credential typed
+      // there as long as the selector matched. Checked before anything is
+      // typed, the username included.
+      if (!hostAllowed(loginOrigin, continueHosts)) {
+        this.#trace(bindingId, "host_check", false, `login page is not on the binding's hosts: ${safeHost(loginOrigin)}`);
+        return { status: "error", message: "the sign-in moved to a host this site does not name" };
+      }
+
       // 5. Navigation bumps the generation, so this catches both a page that
       //    moved on its own and one the agent moved underneath us.
       if (currentGeneration(targetId) !== grant.generation) {
@@ -448,7 +459,7 @@ export class FillEngine {
       // reading, would put that text in front of the caller this package exists
       // to keep it away from. The detail goes to the operator instead.
       this.#deps.onError?.(e);
-      this.#trace(bindingId, "error", false, e instanceof Error ? e.message : "unknown error");
+      this.#trace(bindingId, "error", false, describeError(e));
       return { status: "error", message: "the fill did not complete" };
     } finally {
       // A handle that was consumed but never typed — because the generation
@@ -549,7 +560,7 @@ export class FillEngine {
       return { status: "filled", leftLoginPage, passwordFieldShown, codeFieldShown, secondFactor: "typed" };
     } catch (e) {
       this.#deps.onError?.(e);
-      this.#trace(p.bindingId, "error", false, e instanceof Error ? e.message : "unknown error");
+      this.#trace(p.bindingId, "error", false, describeError(e));
       return { status: "error", message: "the code could not be submitted" };
     } finally {
       if (!keep) await this.#closePaused(p);

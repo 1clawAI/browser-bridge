@@ -115,7 +115,11 @@ describe("ordering is the design", () => {
       // is what let a fill that typed nowhere pass every test in this file.
       if (m.method === "Runtime.evaluate") {
         const expr = String(m.params?.expression ?? "");
-        const value = expr.includes("location.href") ? (submitted ? "u#done" : "u") : true;
+        // A real URL on the grant's host: the engine checks where the login
+        // page landed before it types, and "u" is not a page on any host.
+        const value = expr.includes("location.href")
+          ? (submitted ? `${GRANT.loginUrl}#done` : GRANT.loginUrl)
+          : true;
         return { ...(m.id !== undefined ? { id: m.id } : {}), result: { result: { value } } };
       }
       if (m.method === "Input.dispatchKeyEvent") submitted = true;
@@ -197,7 +201,11 @@ describe("failure paths", () => {
       // The engine probes for the field and for focus before it types; without
       // an answer it waits rather than reaching the throw this test is about.
       if (m.method === "Runtime.evaluate") {
-        return { ...(m.id !== undefined ? { id: m.id } : {}), result: { result: { value: true } } };
+        // The URL when asked for it, so the fill gets past the landed-host
+        // check and reaches the throw this test is about.
+        const expr = String(m.params?.expression ?? "");
+        const value = expr.includes("location.href") ? GRANT.loginUrl : true;
+        return { ...(m.id !== undefined ? { id: m.id } : {}), result: { result: { value } } };
       }
       return { ...(m.id !== undefined ? { id: m.id } : {}), result: {} };
     });

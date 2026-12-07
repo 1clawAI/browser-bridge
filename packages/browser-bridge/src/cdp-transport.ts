@@ -47,6 +47,10 @@ export class FakeCdpTransport implements CdpTransport {
   url = "about:blank";
   /** Set once a key event has been dispatched, so the URL appears to change. */
   submitted = false;
+  /** When set, a navigation ends here instead, the way a site's redirect would. */
+  redirectTo: string | undefined;
+  /** Where the last Page.navigate ended up. */
+  #navigated: string | undefined;
 
   async send(msg: CdpMessage): Promise<CdpMessage> {
     this.sent.push(msg);
@@ -93,6 +97,13 @@ export class FakeCdpTransport implements CdpTransport {
       return { ...base, result: { sessionId } };
     }
 
+    // A navigation moves the page, as it does in Chromium. The fake used to
+    // report `about:blank` whatever it was sent to, so nothing could test what
+    // the engines do about where a navigation ended up.
+    if (msg.method === "Page.navigate" && typeof msg.params?.url === "string") {
+      this.#navigated = this.redirectTo ?? msg.params.url;
+    }
+
     // Runtime.evaluate is answered like Chromium answers it.
     //
     // This used to fall through to `{ok: true}` along with everything else,
@@ -107,7 +118,18 @@ export class FakeCdpTransport implements CdpTransport {
       if (expression.includes("location.href")) {
         return {
           ...base,
-          result: { result: { value: this.submitted ? `${this.url}#done` : this.url } },
+          // Before a submit: where the navigation went, unless a test set
+          // `url` itself. After one: `url` as before, so what the suite
+          // already asserts about the page a login leaves for is unchanged.
+          result: {
+            result: {
+              value: this.submitted
+                ? `${this.url}#done`
+                : this.url !== "about:blank"
+                  ? this.url
+                  : (this.#navigated ?? this.url),
+            },
+          },
         };
       }
       // Selector probes and focus checks succeed by default; a test that needs

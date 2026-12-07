@@ -1,6 +1,7 @@
 // Copyright (C) 2026 1Claw
 // SPDX-License-Identifier: Apache-2.0
 
+import { describeError } from "./safe-error.js";
 import { randomBytes } from "node:crypto";
 import { PROTOCOL_VERSION } from "@1claw/browser-bridge-protocol";
 
@@ -138,7 +139,7 @@ export type BridgeHandle = {
  * The hosted vault refuses bridges below a minimum, so this has to be a real
  * value rather than "unknown" — a version it cannot parse is turned away.
  */
-const BRIDGE_VERSION = "0.4.0";
+const BRIDGE_VERSION = "0.4.1";
 
 /**
  * Binds a backend's registration methods to the core's registration engine.
@@ -388,7 +389,7 @@ export async function startBridge(opts: BridgeOptions): Promise<BridgeHandle> {
   const registrations = backend.capabilities().registration
     ? new RegistrationAdapter(
         backend, transport, gate,
-        (e) => console.error("[browser-bridge] registration failed:", e),
+        (e) => console.error(`[browser-bridge] registration failed: ${describeError(e)}`),
         opts.onStep,
       )
     : undefined;
@@ -397,7 +398,7 @@ export async function startBridge(opts: BridgeOptions): Promise<BridgeHandle> {
   const captures = backend.capabilities().capture
     ? new CaptureAdapter(
         backend, transport, gate, browserContextOf,
-        (e) => console.error("[browser-bridge] capture failed:", e),
+        (e) => console.error(`[browser-bridge] capture failed: ${describeError(e)}`),
         opts.onStep,
       )
     : undefined;
@@ -413,9 +414,10 @@ export async function startBridge(opts: BridgeOptions): Promise<BridgeHandle> {
     // context. The event-derived map is only a fallback for targets it did not
     // open, and needs setDiscoverTargets to be populated at all.
     browserContextOf,
-    // stderr, not the tool result. The operator needs the reason; the agent
-    // must not have it.
-    onError: (e) => console.error("[browser-bridge] fill failed:", e),
+    // stderr, not the tool result, and only what describeError allows: the
+    // error object and its message are written by whatever failed and can
+    // carry the credential, so neither is printed.
+    onError: (e) => console.error(`[browser-bridge] fill failed: ${describeError(e)}`),
     ...(opts.codeWaitMs !== undefined ? { codeWaitMs: opts.codeWaitMs } : {}),
     ...(opts.onStep !== undefined ? { onStep: opts.onStep } : {}),
   });

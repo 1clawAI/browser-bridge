@@ -212,6 +212,10 @@ export class LocalVaultDriver implements VaultBackend {
       loginUrl: entry.loginUrl,
       expiresAt: new Date(now + this.#grantTtlMs).toISOString(),
       generation: req.generation,
+      // The hosts the sign-in may be on when something is typed. Without this
+      // the fill allows only the login URL's own host, so an entry that names
+      // a second host for a login that redirects there would stop working.
+      continueHosts: allowed,
       ...(entry.username ? { username: entry.username } : {}),
       ...(entry.usernameSelector ? { usernameSelector: entry.usernameSelector } : {}),
       ...(entry.submitSelector ? { submitSelector: entry.submitSelector } : {}),

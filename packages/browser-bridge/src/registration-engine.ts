@@ -1,6 +1,8 @@
 // Copyright (C) 2026 1Claw
 // SPDX-License-Identifier: Apache-2.0
 
+import { hostOf } from "./host-match.js";
+import { describeError } from "./safe-error.js";
 import type { RegistrationGrant, RegistrationOutcome } from "@1claw/browser-bridge-protocol";
 import type { CdpGate } from "./cdp-policy.js";
 import type { CdpTransport } from "./cdp-transport.js";
@@ -107,6 +109,16 @@ export class RegistrationEngine {
 
       const before = await this.#url(sessionId);
 
+      // The signup URL is the policy's, but the site decides what it redirects
+      // to. A page that forwarded to another host would otherwise receive the
+      // username and the generated password as long as the selectors matched.
+      const landedHost = hostOf(before);
+      if (landedHost === undefined || landedHost !== hostOf(grant.signupUrl)) {
+        this.#trace(grant.registrationId, "host_check", false, `signup page is not on the policy's host: ${safeHost(before)}`);
+        await cancel(grant.registrationId);
+        return { status: "rejected", reason: "no_success_signal" };
+      }
+
       await this.#type(sessionId, grant.usernameSelector, grant.username);
       this.#trace(grant.registrationId, "type_username", true, grant.usernameSelector);
       // Other required fields the real form has -- DOB, address, phone, and
@@ -156,7 +168,7 @@ export class RegistrationEngine {
       // Not `err.message`: this reaches the agent, and the text comes from the
       // transport and the backend.
       this.#deps.onError?.(err);
-      this.#trace(grant.registrationId, "error", false, err instanceof Error ? err.message : "unknown error");
+      this.#trace(grant.registrationId, "error", false, describeError(err));
       return { status: "error", message: "the registration did not complete" };
     } finally {
       handle?.dispose();

@@ -64,6 +64,14 @@ beforeAll(async () => {
       });
       return;
     }
+    if (url.pathname === "/moved") {
+      // The policy's own signup URL, answering with a redirect to another
+      // host. `localhost` is this same server, but it is a different host
+      // from the 127.0.0.1 the policy names, which is all the check sees.
+      const port = (server.address() as AddressInfo).port;
+      res.writeHead(302, { location: `http://localhost:${port}/signup` }).end();
+      return;
+    }
     if (url.pathname === "/welcome") {
       res.writeHead(200, { "content-type": "text/html" });
       res.end('<!doctype html><body><div class="dashboard">Welcome</div></body>');
@@ -184,6 +192,26 @@ describe.skipIf(!HAVE_CHROME)("registration through the assembled bridge", () =>
     // And used the policy's username, not the agent's.
     expect(received.username).toBe("ada@example.com");
     expect(received.password).not.toBe("chosen-by-the-agent");
+  }, 120_000);
+
+  it("types nothing when the signup URL redirects to another host", async () => {
+    // Before 0.4.1 the username and the generated password were typed into
+    // whatever page the signup URL ended up on, as long as the selectors
+    // matched. The form below is identical, so only the host check stops it.
+    received = {};
+    visited = [];
+    const { bridge: b, path } = await start([{ ...policy(), signupUrl: `${origin}/moved` }]);
+
+    const result = await b.callTool("begin_credential_registration", { site_id: "acme" }, observe);
+
+    // The redirect really happened, or this would pass for the wrong reason.
+    expect(visited).toContain("/moved");
+    expect(visited).toContain("/signup");
+    expect(result).not.toMatchObject({ status: "registered" });
+    expect(received.password).toBeUndefined();
+    expect(visited).not.toContain("/session");
+    const doc = await openVault(JSON.parse(await readFile(path, "utf8")), PASSPHRASE);
+    expect(doc.entries).toHaveLength(0);
   }, 120_000);
 
   it("refuses a site nobody authorised", async () => {

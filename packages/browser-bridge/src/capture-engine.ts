@@ -1,6 +1,7 @@
 // Copyright (C) 2026 1Claw
 // SPDX-License-Identifier: Apache-2.0
 
+import { describeError } from "./safe-error.js";
 import type { CaptureGrant, CaptureOutcome } from "@1claw/browser-bridge-protocol";
 import type { CdpGate } from "./cdp-policy.js";
 import type { CdpTransport } from "./cdp-transport.js";
@@ -142,7 +143,7 @@ export class CaptureEngine {
       // Not `err.message`: this reaches the agent, and the text comes from the
       // transport and the backend.
       this.#deps.onError?.(err);
-      this.#trace(grant.captureId, "error", false, err instanceof Error ? err.message : "unknown error");
+      this.#trace(grant.captureId, "error", false, describeError(err));
       return { status: "error", message: "the capture did not complete" };
     } finally {
       handle?.dispose();

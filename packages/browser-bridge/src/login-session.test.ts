@@ -48,6 +48,9 @@ const LAUNCH_ARGS = [
 let server: Server;
 let origin = "";
 let profileUpdates: string[] = [];
+/** Every password the site was sent, so a fill that went astray is visible. */
+let passwordsPosted: string[] = [];
+let visited: string[] = [];
 
 beforeAll(async () => {
   server = createServer((req, res) => {
@@ -55,6 +58,15 @@ beforeAll(async () => {
     const cookies = req.headers.cookie ?? "";
     const signedIn = cookies.includes("session=ada");
 
+    visited.push(url.pathname);
+    if (url.pathname === "/moved-login") {
+      // The binding's own login URL, answering with a redirect to another
+      // host. `localhost` is this same server, but a different host from the
+      // 127.0.0.1 the binding names, which is all the check sees.
+      const port = (server.address() as AddressInfo).port;
+      res.writeHead(302, { location: `http://localhost:${port}/login` }).end();
+      return;
+    }
     if (url.pathname === "/login") {
       res.writeHead(200, { "content-type": "text/html" });
       res.end(`<!doctype html><body><form action="/session" method="post">
@@ -68,6 +80,7 @@ beforeAll(async () => {
       req.on("data", (c) => (body += c));
       req.on("end", () => {
         const pw = new URLSearchParams(body).get("password") ?? "";
+        passwordsPosted.push(pw);
         if (pw !== PASSWORD) {
           res.writeHead(302, { location: "/login?bad=1" }).end();
           return;
@@ -152,11 +165,11 @@ afterEach(async () => {
   bridge = undefined;
 });
 
-async function start() {
+async function start(loginPath = "/login") {
   const entry: VaultEntry = {
     id: "acme",
     secret: PASSWORD,
-    loginUrl: `${origin}/login`,
+    loginUrl: `${origin}${loginPath}`,
     allowedHosts: ["127.0.0.1"],
   };
   const dir = mkdtempSync(join(tmpdir(), "1claw-session-"));
@@ -266,6 +279,47 @@ describe.skipIf(!HAVE_CHROME)("a fill logs in, and the agent gets the session", 
     });
     expect((posted as { result?: { result?: { value?: number } } }).result?.result?.value).toBe(200);
     expect(profileUpdates).toEqual(["Ada L"]);
+    agent.close();
+  }, 120_000);
+});
+
+describe.skipIf(!HAVE_CHROME)("a login URL that redirects to another host", () => {
+  it("does not have the password typed into the page it lands on", async () => {
+    // Before 0.4.1 the fill navigated to the binding's login URL and typed
+    // into whatever page that ended up on. The form served after the redirect
+    // is the same one, so only the landed-host check stops the password.
+    passwordsPosted = [];
+    visited = [];
+    const b = await start("/moved-login");
+    const agent = await Agent.connect(b.url);
+    const made = await agent.send({
+      method: "Target.createTarget",
+      params: { url: `${origin}/account` },
+    });
+    const agentTarget = (made as { result?: { targetId?: string } }).result?.targetId!;
+
+    const result = await b.callTool(
+      "request_fill",
+      { binding_id: "acme", target_id: agentTarget, selector: "#password" },
+      () => ({
+        tabOrigin: origin,
+        frameOrigin: origin,
+        formActionOrigin: origin,
+        frameId: agentTarget,
+        generation: 0,
+        formPath: "/login",
+        fieldNames: ["username", "password"],
+        redirectChain: [],
+        currentGeneration: 0,
+      }),
+    );
+
+    // The redirect really happened, or this would pass for the wrong reason.
+    expect(visited).toContain("/moved-login");
+    expect(visited).toContain("/login");
+    expect(result).not.toMatchObject({ status: "filled" });
+    expect(passwordsPosted).toEqual([]);
+    expect(visited).not.toContain("/session");
     agent.close();
   }, 120_000);
 });
