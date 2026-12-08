@@ -84,3 +84,11 @@ Not through an issue or a PR. See `SECURITY.md` — **security@1claw.co**.
 
 If you are unsure whether something is a vulnerability, treat it as one. We
 would rather read a report about a non-issue than find out later.
+
+## Licensing of contributions
+
+This project is licensed under the PolyForm Noncommercial License 1.0.0, and
+1Claw Enterprises, Inc. also offers it under paid commercial licenses. By
+opening a pull request you agree that your contribution may be distributed
+under both, and you confirm you have the right to grant that. If you cannot
+agree to this, please open an issue describing the change instead.

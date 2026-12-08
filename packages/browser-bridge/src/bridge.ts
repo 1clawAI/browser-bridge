@@ -1,5 +1,5 @@
-// Copyright (C) 2026 1Claw
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 1Claw Enterprises, Inc.
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
 import { describeError } from "./safe-error.js";
 import { randomBytes } from "node:crypto";
@@ -139,7 +139,7 @@ export type BridgeHandle = {
  * The hosted vault refuses bridges below a minimum, so this has to be a real
  * value rather than "unknown" — a version it cannot parse is turned away.
  */
-const BRIDGE_VERSION = "0.4.1";
+const BRIDGE_VERSION = "0.5.0";
 
 /**
  * Binds a backend's registration methods to the core's registration engine.

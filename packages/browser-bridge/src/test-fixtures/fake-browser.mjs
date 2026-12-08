@@ -1,5 +1,5 @@
-// Copyright (C) 2026 1Claw
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 1Claw Enterprises, Inc.
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 //
 // A stand-in for Chromium that speaks CDP over the same pipe: reads commands
 // from fd 3, writes replies and events to fd 4, NUL-delimited.

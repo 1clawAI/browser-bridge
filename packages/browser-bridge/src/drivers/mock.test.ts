@@ -1,5 +1,5 @@
-// Copyright (C) 2026 1Claw
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 1Claw Enterprises, Inc.
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
 import { describe, expect, it } from "vitest";
 import { MockVaultDriver, type MockBinding } from "./mock.js";

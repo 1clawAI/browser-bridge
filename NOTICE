@@ -1,10 +1,12 @@
 1Claw Browser Bridge
-Copyright 2026 1Claw
+Copyright (C) 2026 1Claw Enterprises, Inc. (https://1claw.co)
 
-This product includes software developed at 1Claw (https://1claw.co).
+Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+Commercial use requires a paid commercial license from 1Claw Enterprises, Inc.,
+granted with its permission. Contact ops@1claw.co.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
+Versions up to and including @1claw/browser-bridge 0.4.1 and
+@1claw/browser-bridge-protocol 0.1.2 were released under the Apache License,
+Version 2.0, and those releases remain available under it. Some contributions
+in this repository were received under the Apache License, Version 2.0; a copy
+of that license is in LICENSES/Apache-2.0.txt.

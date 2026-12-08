@@ -3,7 +3,7 @@
 Governed credential fill for AI agents. The agent drives the browser; it never
 sees the password.
 
-> **Status: v0.1, published** — [1clawAI/browser-bridge](https://github.com/1clawAI/browser-bridge), Apache-2.0, on npm as [`@1claw/browser-bridge`](https://www.npmjs.com/package/@1claw/browser-bridge).
+> **Status: v0.1, published** — [1clawAI/browser-bridge](https://github.com/1clawAI/browser-bridge), PolyForm Noncommercial 1.0.0 (commercial license available), on npm as [`@1claw/browser-bridge`](https://www.npmjs.com/package/@1claw/browser-bridge).
 >
 > **Built:** the `VaultBackend` trait, `SecretHandle`, the saas driver, the CDP
 > allowlist gate, the loopback checks, the Chromium pipe transport (`spawn` with
@@ -808,4 +808,13 @@ The threat model, the CDP ownership argument and the adversarial test matrix
 live in the 1Claw browser-bridge spec. Report vulnerabilities to
 security@1claw.co rather than opening an issue.
 
-Apache-2.0.
+## License
+
+This software is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE).
+Personal, research, hobby, educational, charitable and government use is free.
+
+**Commercial use requires a paid commercial license** from 1Claw Enterprises, Inc.,
+granted with its permission. Contact ops@1claw.co.
+
+Releases up to and including 0.4.1 were published under Apache-2.0 and remain
+available under it. See [NOTICE](NOTICE).

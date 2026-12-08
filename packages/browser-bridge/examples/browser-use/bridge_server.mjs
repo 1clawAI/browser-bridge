@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Copyright (C) 2026 1Claw
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 1Claw Enterprises, Inc.
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 //
 // Companion process for test_login.py. Starts a real bridge + a tiny login
 // site (same shape as examples/demo.mjs and examples/register-login-act.mjs),
