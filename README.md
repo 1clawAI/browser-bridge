@@ -480,7 +480,7 @@ password and the new one, submits, and reports what the site showed:
 |---|---|---|
 | `rotated` | switched to the new one | the site showed its success signal |
 | `rejected` | unchanged | nothing was submitted, or the site showed its error |
-| `unconfirmed` | unchanged; the new one is kept beside it (`<path>.pending-rotation`) and the owner is emailed | submitted, but the site said nothing either way, so it may have taken it |
+| `unconfirmed` | unchanged; the new one is kept beside it (`<path>-pending-rotation`) and the owner is emailed | submitted, but the site said nothing either way, so it may have taken it |
 
 The vault generates and saves the new password before anything is typed, so a
 crash between the site accepting it and the vault switching to it never loses
