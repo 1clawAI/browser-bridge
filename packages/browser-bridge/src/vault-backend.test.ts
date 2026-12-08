@@ -134,6 +134,50 @@ describe("SaasDriver", () => {
     expect(fin!.body).toEqual({ outcome: "confirmed" });
   });
 
+  it("opens a fresh session before a fill when the current one is about to expire", async () => {
+    const opened: string[] = [];
+    const fillBodies: Array<{ session_id: string }> = [];
+    let n = 0;
+    const d = new SaasDriver({
+      ...opts,
+      fetch: async (url, init) => {
+        if (String(url).endsWith("/browser/sessions")) {
+          n++;
+          opened.push(`s${n}`);
+          // The first session is nearly over; the renewal lasts 8 hours.
+          const exp = new Date(Date.now() + (n === 1 ? 5 * 60_000 : 8 * 3600_000)).toISOString();
+          return new Response(JSON.stringify({ session_id: `s${n}`, session_token: `bs_${n}`, expires_at: exp }), { status: 200 });
+        }
+        fillBodies.push(JSON.parse(String((init as RequestInit).body)));
+        return new Response(JSON.stringify({ kind: "grant", grant_id: "g", binding_id: "b", login_url: "https://x", expires_at: "" }), { status: 200 });
+      },
+    });
+    await d.openSession({ clientId: "c1", bridgeVersion: "0.1.0", protocolVersion: "0.1.0" });
+    const req = {
+      sessionId: "s1", bindingId: "b", tabOrigin: "https://x", frameOrigin: "https://x", formActionOrigin: "https://x",
+      frameId: "f", generation: 1, formPath: "/", fieldNames: [], redirectChain: [], currentGeneration: 1,
+    } as never;
+    await d.authorizeFill(req);
+    expect(opened).toEqual(["s1", "s2"]);
+    expect(fillBodies[0]!.session_id).toBe("s2");
+    await d.authorizeFill(req);
+    expect(opened).toEqual(["s1", "s2"]);
+  });
+
+  it("sends the runtime id beside a runtime-bound agent token", async () => {
+    const seen: Array<Record<string, string>> = [];
+    const d = new SaasDriver({
+      ...opts,
+      runtimeId: "rt-1",
+      fetch: async (_url, init) => {
+        seen.push((init as RequestInit).headers as Record<string, string>);
+        return new Response(JSON.stringify({ session_id: "s1", session_token: "bs_t", expires_at: "" }), { status: 200 });
+      },
+    });
+    await d.openSession({ clientId: "c1", bridgeVersion: "0.1.0", protocolVersion: "0.1.0" });
+    expect(seen[0]!["x-1claw-runtime-id"]).toBe("rt-1");
+  });
+
   it("sends no Authorization header when no user token is configured", async () => {
     // Hosted setup leaves a bridge with a bb_ credential and an agent key only.
     // The session and consume calls must then rely on the device credential,

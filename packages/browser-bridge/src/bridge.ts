@@ -160,7 +160,7 @@ export type BridgeHandle = {
  * The hosted vault refuses bridges below a minimum, so this has to be a real
  * value rather than "unknown" — a version it cannot parse is turned away.
  */
-const BRIDGE_VERSION = "0.5.3";
+const BRIDGE_VERSION = "0.5.4";
 
 /**
  * Binds a backend's registration methods to the core's registration engine.

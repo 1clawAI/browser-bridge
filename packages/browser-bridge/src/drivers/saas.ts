@@ -89,6 +89,11 @@ export type SaasDriverOptions = {
    * is current at each call.
    */
   readonly agentToken: string | (() => string);
+  /**
+   * Set inside a hosted 1Claw runtime. The runtime's agent token is bound to
+   * it, and the vault requires `X-1Claw-Runtime-Id` beside such a token.
+   */
+  readonly runtimeId?: string;
   /** The agent fills are requested for. Part of the path on both fill routes. */
   readonly agentId: string;
   readonly bridgeVersion: string;
@@ -103,11 +108,17 @@ export type SaasDriverOptions = {
  * CDP rules regardless of what the vault says. A compromised or buggy driver
  * should not be able to widen the invariant, only to refuse.
  */
+/** Renew the bridge session when less than this is left of it. */
+const SESSION_RENEW_MARGIN_MS = 15 * 60_000;
+
 export class SaasDriver implements VaultBackend {
   readonly #opts: SaasDriverOptions;
   readonly #fetch: typeof globalThis.fetch;
   /** Set by `openSession`; the vault requires both on the fill routes. */
   #session: { id: string; token: string } | undefined;
+  /** How the session was opened and when it expires, so it can be renewed. */
+  #sessionCtx: SessionCtx | undefined;
+  #sessionExpiresMs: number | undefined;
   /** Authenticator codes collected with a password, by grant, until used. */
   readonly #totp = new Map<string, SecretHandle | null>();
 
@@ -153,7 +164,23 @@ export class SaasDriver implements VaultBackend {
     // The id is what the request bodies name; they are different values and
     // sending one where the other belongs fails every fill.
     this.#session = { id: res.session_id, token: res.session_token };
+    this.#sessionCtx = ctx;
+    const exp = Date.parse(res.expires_at);
+    this.#sessionExpiresMs = Number.isFinite(exp) ? exp : undefined;
     return { id: res.session_id, createdAt: new Date().toISOString(), expiresAt: res.expires_at };
+  }
+
+  /**
+   * Open a fresh session when the current one is close to expiring. The vault
+   * gives a session 8 hours; a bridge in a hosted runtime runs far longer.
+   * Called only where an operation starts (authorising a fill, beginning a
+   * rotation), never between a grant and collecting it, so a grant is always
+   * redeemed under the session that received it.
+   */
+  async #ensureFreshSession(now = Date.now()): Promise<void> {
+    if (!this.#session || !this.#sessionCtx || this.#sessionExpiresMs === undefined) return;
+    if (this.#sessionExpiresMs - now > SESSION_RENEW_MARGIN_MS) return;
+    await this.openSession(this.#sessionCtx);
   }
 
   async closeSession(_id: string): Promise<void> {
@@ -164,6 +191,7 @@ export class SaasDriver implements VaultBackend {
   }
 
   async authorizeFill(req: FillRequest): Promise<FillDecision> {
+    await this.#ensureFreshSession();
     const res = await this.#post<{
       kind: string;
       grant_id: string;
@@ -186,7 +214,9 @@ export class SaasDriver implements VaultBackend {
       // for, and refuses a bridge credential presented on its own.
       this.#agentToken(),
       {
-        session_id: req.sessionId,
+        // The driver's current session, which may have been renewed since the
+        // core was told its id at startup.
+        session_id: this.#openSessionId(),
         binding_id: req.bindingId,
         tab_origin: req.tabOrigin,
         frame_origin: req.frameOrigin,
@@ -300,6 +330,7 @@ export class SaasDriver implements VaultBackend {
   }
 
   async beginRotation(bindingId: string): Promise<RotationGrant | Denied> {
+    await this.#ensureFreshSession();
     const res = await this.#post<{
       kind: string;
       rotation_id: string;
@@ -386,6 +417,7 @@ export class SaasDriver implements VaultBackend {
       "x-1claw-protocol-version": PROTOCOL_VERSION,
     };
     if (bearer) headers.authorization = `Bearer ${bearer}`;
+    if (this.#opts.runtimeId) headers["x-1claw-runtime-id"] = this.#opts.runtimeId;
     if (this.#session) headers["x-1claw-bridge-session"] = this.#session.token;
 
     const res = await this.#fetch(`${this.#opts.baseUrl}${path}`, {

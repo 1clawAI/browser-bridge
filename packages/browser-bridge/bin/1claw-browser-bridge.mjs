@@ -188,7 +188,12 @@ function scheduleRenewal() {
     try {
       const res = await fetch(`${baseUrl}/v1/runtimes/${encodeURIComponent(runtimeId)}/agent-token/renew`, {
         method: "POST",
-        headers: { authorization: `Bearer ${agentToken}`, "content-type": "application/json" },
+        headers: {
+          authorization: `Bearer ${agentToken}`,
+          "content-type": "application/json",
+          // The runtime's agent token is bound to the runtime.
+          "x-1claw-runtime-id": runtimeId,
+        },
         body: "{}",
       });
       if (res.ok) {
@@ -210,6 +215,7 @@ const backend = new SaasDriver({
   bridgeCredential: credential,
   userToken: process.env.ONECLAW_TOKEN,
   agentToken: () => agentToken,
+  ...(runtimeId ? { runtimeId } : {}),
   agentId: process.env.ONECLAW_AGENT_ID,
   bridgeVersion: version,
 });
