@@ -3,7 +3,8 @@
 
 // The composition root. Everything below is a part; this is the assembled
 // system, and the only thing a caller should need to start a bridge.
-export { startBridge, type BridgeOptions, type BridgeHandle } from "./bridge.js";
+export { startBridge, type BridgeOptions, type BridgeHandle, type Observation } from "./bridge.js";
+export { startToolServer, type ToolServer } from "./tool-server.js";
 export { startProxyRelay, type ProxyOptions, type ProxyRelay } from "./proxy-relay.js";
 
 export { SecretHandle } from "./secret-handle.js";

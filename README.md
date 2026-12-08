@@ -486,6 +486,25 @@ The vault generates and saves the new password before anything is typed, so a
 crash between the site accepting it and the vault switching to it never loses
 it. The owner is emailed after every rotation. One rotation per site at a time.
 
+### In a 1Claw runtime (hosted)
+
+The `browser` runtime template runs this bridge and Chromium beside your agent
+in a 1Claw runtime. The CLI's container options, all off by default:
+
+- `ONECLAW_BRIDGE_CHROME_ARGS`: extra Chromium flags (a container needs
+  `--headless=new --no-sandbox --disable-dev-shm-usage`).
+- `ONECLAW_BRIDGE_TOOLS=1`: serve the MCP tools on loopback HTTP
+  (`GET /tools/<token>`, `POST /call/<token>` with `{name, args}`), with the
+  same loopback, no-Origin and token rules as the CDP proxy. For
+  `request_fill` the bridge reads the tab's origin and form itself.
+- `ONECLAW_BRIDGE_INFO_FILE`: write `{cdp_url, tools_url, tools_token}` there
+  (mode 0600) for the agent process to find.
+- `ONECLAW_RUNTIME_ID`: inside a runtime, the agent token is renewed before it
+  expires.
+
+Run the bridge as a different OS user from the agent, as the template does:
+an agent that can read the bridge's environment can read its `bb_` credential.
+
 ### With the hosted vault
 
 The quickest way to set up a site needs no 1Claw key at all: ask for a hosted

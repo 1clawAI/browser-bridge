@@ -83,7 +83,12 @@ export type SaasDriverOptions = {
    * session, so one bearer could not serve every route even if we wanted it to.
    */
   readonly userToken?: string;
-  readonly agentToken: string;
+  /**
+   * The agent's JWT, or a function returning the current one. A function lets
+   * a long-running bridge (a hosted runtime renewing its token) use whatever
+   * is current at each call.
+   */
+  readonly agentToken: string | (() => string);
   /** The agent fills are requested for. Part of the path on both fill routes. */
   readonly agentId: string;
   readonly bridgeVersion: string;
@@ -179,7 +184,7 @@ export class SaasDriver implements VaultBackend {
       `/v1/agents/${encodeURIComponent(this.#opts.agentId)}/browser/fills`,
       // The agent's token: the vault requires the fill to name the agent it is
       // for, and refuses a bridge credential presented on its own.
-      this.#opts.agentToken,
+      this.#agentToken(),
       {
         session_id: req.sessionId,
         binding_id: req.bindingId,
@@ -240,7 +245,7 @@ export class SaasDriver implements VaultBackend {
    * usernames and selectors only; never a password.
    */
   async listBindings(): Promise<BindingSummary[]> {
-    const res = await this.#raw("/v1/browser/credentials", this.#opts.agentToken, undefined, "GET");
+    const res = await this.#raw("/v1/browser/credentials", this.#agentToken(), undefined, "GET");
     const body = (await res.json()) as { credentials?: Array<Record<string, unknown>> };
     return (body.credentials ?? []).map((c) => ({
       id: String(c.id),
@@ -262,7 +267,7 @@ export class SaasDriver implements VaultBackend {
   async removeBinding(bindingId: string): Promise<void> {
     await this.#raw(
       `/v1/browser/credentials/${encodeURIComponent(bindingId)}`,
-      this.#opts.agentToken,
+      this.#agentToken(),
       undefined,
       "DELETE",
     );
@@ -306,7 +311,7 @@ export class SaasDriver implements VaultBackend {
     }>(
       `/v1/agents/${encodeURIComponent(this.#opts.agentId)}/browser/rotations`,
       // Like authorising a fill: the agent's token names who it is for.
-      this.#opts.agentToken,
+      this.#agentToken(),
       { session_id: this.#openSessionId(), binding_id: bindingId },
     );
     return {
@@ -354,6 +359,11 @@ export class SaasDriver implements VaultBackend {
 
   async policySnapshot(): Promise<GuardrailSnapshot> {
     throw new Error("shadow reports are not available on this backend");
+  }
+
+  #agentToken(): string {
+    const t = this.#opts.agentToken;
+    return typeof t === "function" ? t() : t;
   }
 
   #openSessionId(): string {

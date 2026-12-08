@@ -141,7 +141,7 @@ function backend(current = OLD) {
   };
 }
 
-describe.skipIf(!HAVE_CHROME)("rotating a password against a real change-password form", () => {
+describe.skipIf(!HAVE_CHROME)("rotating a password against a real change-password form", { timeout: 30_000 }, () => {
   let transport: PipeCdpTransport;
   beforeAll(() => {
     transport = PipeCdpTransport.launch({ executablePath: CHROME, args: LAUNCH_ARGS });

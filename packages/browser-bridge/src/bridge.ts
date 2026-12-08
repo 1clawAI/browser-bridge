@@ -93,6 +93,18 @@ export type BridgeOptions = {
   readonly codeWaitMs?: number;
 };
 
+export type Observation = {
+  tabOrigin: string;
+  frameOrigin: string;
+  formActionOrigin: string;
+  frameId: string;
+  generation: number;
+  formPath: string;
+  fieldNames: readonly string[];
+  redirectChain: readonly string[];
+  currentGeneration: number;
+};
+
 export type BridgeHandle = {
   /** Where the agent points its CDP client. Carries the session token. */
   readonly url: string;
@@ -131,6 +143,14 @@ export type BridgeHandle = {
    * `submit_code` tool.
    */
   submitCode(handle: string, code: string): Promise<ToolResult>;
+  /**
+   * What `observe()` should report for a target, read by the bridge from the
+   * page itself rather than taken from a caller: the page's origin, the form
+   * holding `selector` (its action origin, path and field names) and the
+   * bridge's navigation generation. For callers that cannot observe the page
+   * themselves, such as the local tool server.
+   */
+  observeTarget(targetId: string, selector: string): Promise<Observation>;
   close(): Promise<void>;
 };
 
@@ -140,7 +160,7 @@ export type BridgeHandle = {
  * The hosted vault refuses bridges below a minimum, so this has to be a real
  * value rather than "unknown" — a version it cannot parse is turned away.
  */
-const BRIDGE_VERSION = "0.5.1";
+const BRIDGE_VERSION = "0.5.2";
 
 /**
  * Binds a backend's registration methods to the core's registration engine.
@@ -664,6 +684,48 @@ export async function startBridge(opts: BridgeOptions): Promise<BridgeHandle> {
 
     currentGeneration: (targetId: string) => generations.current(targetId),
     submitCode,
+
+    async observeTarget(targetId: string, selector: string): Promise<Observation> {
+      const attached = (await transport.send({
+        method: "Target.attachToTarget",
+        params: { targetId, flatten: true },
+      })) as { result?: { sessionId?: string } };
+      const sid = attached.result?.sessionId;
+      if (!sid) throw new Error("could not attach to that tab");
+      try {
+        const expr = `(() => {
+          const f = document.querySelector(${JSON.stringify(selector)})?.form;
+          const names = [];
+          for (const el of (f ? f.elements : [])) if (typeof el.name === "string" && el.name) names.push(el.name);
+          return {
+            origin: location.origin,
+            action: f ? new URL(f.getAttribute("action") || "", location.href).origin : location.origin,
+            path: location.pathname,
+            names,
+          };
+        })()`;
+        const out = (await transport.send({
+          sessionId: sid,
+          method: "Runtime.evaluate",
+          params: { expression: expr, returnByValue: true },
+        })) as { result?: { result?: { value?: { origin?: string; action?: string; path?: string; names?: string[] } } } };
+        const v = out.result?.result?.value ?? {};
+        const generation = generations.current(targetId);
+        return {
+          tabOrigin: v.origin ?? "",
+          frameOrigin: v.origin ?? "",
+          formActionOrigin: v.action ?? v.origin ?? "",
+          frameId: targetId,
+          generation,
+          formPath: v.path ?? "",
+          fieldNames: v.names ?? [],
+          redirectChain: [],
+          currentGeneration: generation,
+        };
+      } finally {
+        await transport.send({ method: "Target.detachFromTarget", params: { sessionId: sid } }).catch(() => {});
+      }
+    },
 
     async close() {
       // Tell the backend before tearing the transport down, so a hosted vault
