@@ -7,12 +7,12 @@ import { CAPABILITY_TOOLS, toolsFor } from "./vault-backend.js";
 import { SaasDriver, VaultCallError } from "./drivers/saas.js";
 
 const SAAS: Capabilities = {
-  fills: true, registration: false, capture: false, checkout: true, signing: true,
+  fills: true, registration: false, capture: false, rotation: false, checkout: true, signing: true,
   hitl: true, centralAudit: true, shadowReports: true,
 };
 
 const COMMUNITY: Capabilities = {
-  fills: true, registration: false, capture: false, checkout: false, signing: false,
+  fills: true, registration: false, capture: false, rotation: false, checkout: false, signing: false,
   hitl: false, centralAudit: false, shadowReports: false,
 };
 
@@ -82,6 +82,56 @@ describe("SaasDriver", () => {
     const present = driver as unknown as Record<string, unknown>;
     expect(present.beginRegistration).toBeUndefined();
     expect(present.commitRegistration).toBeUndefined();
+  });
+
+  it("rotation: begins with the agent's token, takes each password and finishes without it", async () => {
+    const seen: Array<{ url: string; headers: Record<string, string>; body: unknown }> = [];
+    const { userToken: _omit, ...noUser } = opts;
+    const d = new SaasDriver({
+      ...noUser,
+      fetch: async (url, init) => {
+        const i = init as RequestInit;
+        seen.push({ url: String(url), headers: i.headers as Record<string, string>, body: i.body ? JSON.parse(String(i.body)) : undefined });
+        if (String(url).endsWith("/browser/sessions")) {
+          return new Response(JSON.stringify({ session_id: "s1", session_token: "bs_tok", expires_at: "" }), { status: 200 });
+        }
+        if (String(url).endsWith("/browser/rotations")) {
+          return new Response(JSON.stringify({
+            kind: "rotation_grant", rotation_id: "r1", binding_id: "b1",
+            change_password_url: "https://x/settings/password", allowed_hosts: ["x"],
+            selectors: { current: "#c", new: "#n", confirm: "#k", submit: null },
+            success: { url_changes: false, selector: ".ok", error_selector: ".err" },
+          }), { status: 201 });
+        }
+        if (String(url).endsWith("/secret")) return new Response(new Uint8Array([112, 119]), { status: 200 });
+        return new Response("{}", { status: 200 });
+      },
+    });
+    expect(d.capabilities().rotation).toBe(true);
+    await d.openSession({ clientId: "c1", bridgeVersion: "0.1.0", protocolVersion: "0.1.0" });
+    const grant = await d.beginRotation("b1");
+    expect(grant).toMatchObject({
+      kind: "rotation_grant", rotationId: "r1", currentSelector: "#c", newSelector: "#n",
+      confirmSelector: "#k", success: { selector: ".ok", errorSelector: ".err" },
+    });
+    expect((grant as { submitSelector?: string }).submitSelector).toBeUndefined();
+    (await d.takeRotationSecret("r1", "current")).dispose?.();
+    (await d.takeRotationSecret("r1", "new")).dispose?.();
+    await d.finishRotation("r1", "confirmed");
+    const [, begin, cur, nxt, fin] = seen as Array<(typeof seen)[number]>;
+    expect(begin!.url).toBe(`${opts.baseUrl}/v1/agents/${opts.agentId}/browser/rotations`);
+    expect(begin!.headers.authorization).toBe("Bearer agent_test");
+    expect(begin!.body).toEqual({ session_id: "s1", binding_id: "b1" });
+    for (const call of [cur!, nxt!, fin!]) {
+      // As consume: never the agent's token, always the device and session.
+      expect(call.headers.authorization).toBeUndefined();
+      expect(call.headers["x-1claw-bridge-session"]).toBe("bs_tok");
+      expect(call.headers["x-1claw-bridge-credential"]).toBe("bb_test");
+    }
+    expect(cur!.body).toEqual({ which: "current" });
+    expect(nxt!.body).toEqual({ which: "new" });
+    expect(fin!.url.endsWith("/rotations/r1/finish")).toBe(true);
+    expect(fin!.body).toEqual({ outcome: "confirmed" });
   });
 
   it("sends no Authorization header when no user token is configured", async () => {

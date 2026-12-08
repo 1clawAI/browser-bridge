@@ -142,6 +142,7 @@ export class LocalVaultDriver implements VaultBackend {
       // Same rule as registration: advertised only when a human has authored a
       // policy, so an agent never sees a tool it would only be refused on.
       capture: this.#captures.size > 0,
+      rotation: false,
       checkout: false,
       signing: false,
       hitl: false,

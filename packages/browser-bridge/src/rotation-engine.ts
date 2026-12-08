@@ -1,0 +1,270 @@
+// Copyright (C) 2026 1Claw Enterprises, Inc.
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+
+import { hostAllowed, hostOf } from "./host-match.js";
+import { describeError } from "./safe-error.js";
+import type { RotationGrant, RotationOutcome, RotationReport } from "@1claw/browser-bridge-protocol";
+import type { CdpGate } from "./cdp-policy.js";
+import type { CdpTransport } from "./cdp-transport.js";
+import type { SecretHandle } from "./secret-handle.js";
+import type { TraceEvent } from "./trace.js";
+
+export type RotationEngineDeps = {
+  readonly transport: CdpTransport;
+  readonly gate: CdpGate;
+  /**
+   * The browser context of the agent's tab, so the windowed page shares the
+   * site's signed-in session. Undefined falls back to the default context.
+   */
+  readonly browserContextOf?: (targetId: string) => string | undefined;
+  /** Each password once. Same contract as consuming a fill grant. */
+  readonly takeSecret: (rotationId: string, which: "current" | "new") => Promise<SecretHandle>;
+  /** Tells the vault what the site showed. Only "confirmed" switches the password. */
+  readonly finish: (rotationId: string, report: RotationReport) => Promise<void>;
+  readonly onError?: (error: unknown) => void;
+  /** How long to wait for the form, and then for a success or error signal. */
+  readonly settleMs?: number;
+  /** Same contract as the fill and registration engines' `onStep`. */
+  readonly onStep?: (event: TraceEvent) => void;
+};
+
+const DEFAULT_SETTLE_MS = 15_000;
+const POLL_MS = 250;
+
+function safeHost(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "(unparseable url)";
+  }
+}
+
+/**
+ * Change one site's password, in a page the agent has never scripted.
+ *
+ * Shaped like the registration engine and for the same reasons: a throwaway
+ * target in the agent's browser context (so the site's session cookies are
+ * there), windowed so nothing the agent installed can watch the typing, and
+ * an explicit, human-authored success signal.
+ *
+ * The part that differs is what a wrong answer costs. Here the site already
+ * has a working password, so the report to the vault is the whole point:
+ *
+ * - nothing was submitted (the form never appeared, a redirect left the
+ *   site's hosts, an error before submit): `rejected`, nothing changed;
+ * - submitted and the site showed its error: `rejected`;
+ * - submitted and the site showed success: `confirmed`, and the vault
+ *   switches the stored password;
+ * - submitted and no clear answer, or anything going wrong after submit:
+ *   `unconfirmed`. The vault keeps the new password where the owner can find
+ *   it, because the site may well have taken it.
+ */
+export class RotationEngine {
+  readonly #deps: RotationEngineDeps;
+
+  constructor(deps: RotationEngineDeps) {
+    this.#deps = deps;
+  }
+
+  async rotate(agentTargetId: string, grant: RotationGrant): Promise<RotationOutcome> {
+    const { transport, gate, takeSecret, finish } = this.#deps;
+    const settleMs = this.#deps.settleMs ?? DEFAULT_SETTLE_MS;
+
+    let target: string | undefined;
+    let current: SecretHandle | undefined;
+    let next: SecretHandle | undefined;
+    let submitted = false;
+    let reported = false;
+    const report = async (r: RotationReport): Promise<void> => {
+      reported = true;
+      await finish(grant.rotationId, r);
+    };
+
+    try {
+      const contextId = this.#deps.browserContextOf?.(agentTargetId);
+      const created = (await transport.send({
+        method: "Target.createTarget",
+        params: { url: "about:blank", ...(contextId !== undefined ? { browserContextId: contextId } : {}) },
+      })) as { result?: { targetId?: string } };
+      target = created.result?.targetId;
+      if (!target) return { status: "error", message: "could not open a page" };
+      gate.openFillWindow(target);
+
+      const attached = (await transport.send({
+        method: "Target.attachToTarget",
+        params: { targetId: target, flatten: true },
+      })) as { result?: { sessionId?: string } };
+      const sessionId = attached.result?.sessionId;
+      if (!sessionId) return { status: "error", message: "could not attach" };
+
+      await transport.send({ sessionId, method: "Page.enable" });
+      await transport.send({ sessionId, method: "Runtime.enable" });
+      // The saved settings' URL, never the agent's.
+      await transport.send({ sessionId, method: "Page.navigate", params: { url: grant.changePasswordUrl } });
+      const formReady = await this.#waitFor(sessionId, grant.currentSelector, settleMs).then(
+        () => true,
+        () => false,
+      );
+      this.#trace(grant.rotationId, "navigate", formReady, safeHost(grant.changePasswordUrl), await this.#screenshot(sessionId));
+
+      const before = await this.#url(sessionId);
+      // A site that is not signed in usually redirects to its login page: on
+      // the same host, so the host check passes and the form check catches it.
+      if (hostOf(before) === undefined || !hostAllowed(before, grant.allowedHosts)) {
+        this.#trace(grant.rotationId, "host_check", false, `change page is not on the site's hosts: ${safeHost(before)}`);
+        await report("rejected");
+        return { status: "rejected", reason: "wrong_host" };
+      }
+      if (!formReady) {
+        await report("rejected");
+        return { status: "rejected", reason: "change_page_not_found" };
+      }
+
+      current = await takeSecret(grant.rotationId, "current");
+      await this.#typeSecret(sessionId, grant.currentSelector, current);
+      current = undefined;
+      this.#trace(grant.rotationId, "type_current", true, grant.currentSelector);
+
+      next = await takeSecret(grant.rotationId, "new");
+      // One handle, typed into "new" and "confirm" inside the same `use`, so
+      // the value is decoded once and the buffer zeroed after both.
+      const fields = [grant.newSelector, ...(grant.confirmSelector ? [grant.confirmSelector] : [])];
+      const text = next.use((bytes) => new TextDecoder().decode(bytes));
+      next = undefined;
+      for (const selector of fields) {
+        await this.#focus(sessionId, selector);
+        await transport.send({ sessionId, method: "Input.insertText", params: { text } });
+      }
+      this.#trace(grant.rotationId, "type_new", true, fields.join(", "));
+
+      submitted = true;
+      if (grant.submitSelector) {
+        await this.#eval(sessionId, `document.querySelector(${JSON.stringify(grant.submitSelector)})?.click()`);
+      } else {
+        await this.#eval(sessionId, `document.querySelector(${JSON.stringify(grant.newSelector)})?.form?.requestSubmit()`);
+      }
+      this.#trace(grant.rotationId, "submit", true, grant.submitSelector ?? "(form.requestSubmit())");
+
+      const verdict = await this.#settle(sessionId, grant, before, settleMs);
+      this.#trace(grant.rotationId, "settle", verdict === "ok", verdict, await this.#screenshot(sessionId));
+      if (verdict === "rejected") {
+        await report("rejected");
+        return { status: "rejected", reason: "site_rejected_password" };
+      }
+      if (verdict === "unknown") {
+        await report("unconfirmed");
+        return { status: "unconfirmed", bindingId: grant.bindingId };
+      }
+      await report("confirmed");
+      return { status: "rotated", bindingId: grant.bindingId };
+    } catch (err) {
+      this.#deps.onError?.(err);
+      this.#trace(grant.rotationId, "error", false, describeError(err));
+      return { status: "error", message: "the rotation did not complete" };
+    } finally {
+      current?.dispose();
+      next?.dispose();
+      if (!reported) {
+        // After submit the site may have the new password; before, it cannot.
+        await finish(grant.rotationId, submitted ? "unconfirmed" : "rejected").catch(() => {});
+      }
+      if (target !== undefined) {
+        await transport.send({ method: "Target.closeTarget", params: { targetId: target } }).catch(() => {});
+        gate.closeFillWindow(target);
+      }
+      this.#trace(grant.rotationId, "closed", true);
+    }
+  }
+
+  #trace(rotationId: string, step: string, ok: boolean, detail?: string, screenshotPng?: Uint8Array): void {
+    if (!this.#deps.onStep) return;
+    try {
+      this.#deps.onStep({
+        op: "rotation",
+        id: rotationId,
+        step,
+        at: Date.now(),
+        ok,
+        ...(detail !== undefined ? { detail } : {}),
+        ...(screenshotPng !== undefined ? { screenshotPng } : {}),
+      });
+    } catch {
+      // The operator's own handler threw; not this engine's problem.
+    }
+  }
+
+  async #screenshot(sessionId: string): Promise<Uint8Array | undefined> {
+    try {
+      const reply = (await this.#deps.transport.send({
+        sessionId,
+        method: "Page.captureScreenshot",
+        params: { format: "png" },
+      })) as { result?: { data?: unknown } };
+      const data = reply.result?.data;
+      return typeof data === "string" ? Buffer.from(data, "base64") : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Error signal first: a page can show both. */
+  async #settle(
+    sessionId: string,
+    grant: RotationGrant,
+    urlBefore: string,
+    settleMs: number,
+  ): Promise<"ok" | "rejected" | "unknown"> {
+    const deadline = Date.now() + settleMs;
+    while (Date.now() < deadline) {
+      if (grant.success.errorSelector && (await this.#present(sessionId, grant.success.errorSelector))) {
+        return "rejected";
+      }
+      if (grant.success.selector && (await this.#present(sessionId, grant.success.selector))) {
+        return "ok";
+      }
+      if (grant.success.urlChanges) {
+        const now = await this.#url(sessionId);
+        if (now && now !== urlBefore) return "ok";
+      }
+      await new Promise((r) => setTimeout(r, POLL_MS));
+    }
+    return "unknown";
+  }
+
+  async #waitFor(sessionId: string, selector: string, timeoutMs: number): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (await this.#present(sessionId, selector)) return;
+      await new Promise((r) => setTimeout(r, POLL_MS));
+    }
+    throw new Error("the change-password form never appeared");
+  }
+
+  async #present(sessionId: string, selector: string): Promise<boolean> {
+    return (await this.#eval(sessionId, `!!document.querySelector(${JSON.stringify(selector)})`)) === true;
+  }
+
+  async #url(sessionId: string): Promise<string> {
+    const out = await this.#eval(sessionId, "location.href");
+    return typeof out === "string" ? out : "";
+  }
+
+  async #focus(sessionId: string, selector: string): Promise<void> {
+    await this.#eval(sessionId, `document.querySelector(${JSON.stringify(selector)})?.focus()`);
+  }
+
+  async #typeSecret(sessionId: string, selector: string, handle: SecretHandle): Promise<void> {
+    await this.#focus(sessionId, selector);
+    const text = handle.use((bytes) => new TextDecoder().decode(bytes));
+    await this.#deps.transport.send({ sessionId, method: "Input.insertText", params: { text } });
+  }
+
+  async #eval(sessionId: string, expression: string): Promise<unknown> {
+    const out = (await this.#deps.transport.send({
+      sessionId,
+      method: "Runtime.evaluate",
+      params: { expression, returnByValue: true },
+    })) as { result?: { result?: { value?: unknown } } };
+    return out.result?.result?.value;
+  }
+}

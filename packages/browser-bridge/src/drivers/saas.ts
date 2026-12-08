@@ -5,10 +5,13 @@ import {
   PROTOCOL_VERSION,
   type AuditEvent,
   type Capabilities,
+  type Denied,
   type FillDecision,
   type FillRequest,
   type Grant,
   type GuardrailSnapshot,
+  type RotationGrant,
+  type RotationReport,
   type Session,
   type SessionCtx,
 } from "@1claw/browser-bridge-protocol";
@@ -115,6 +118,9 @@ export class SaasDriver implements VaultBackend {
       // the tool is absent rather than present-and-refusing.
       registration: false,
       capture: false,
+      // The vault refuses any binding a human has not opted in, so the tool
+      // being present promises nothing about a particular site.
+      rotation: true,
       // Off until the vault routes exist. A capability advertised ahead of its
       // endpoint registers a tool that fails on first call, which teaches an
       // agent to retry against a 404.
@@ -286,6 +292,58 @@ export class SaasDriver implements VaultBackend {
     }
     const bytes = new Uint8Array(await res.arrayBuffer());
     return SecretHandle.adopt(bytes, `binding:${grant.bindingId}`);
+  }
+
+  async beginRotation(bindingId: string): Promise<RotationGrant | Denied> {
+    const res = await this.#post<{
+      kind: string;
+      rotation_id: string;
+      binding_id: string;
+      change_password_url: string;
+      allowed_hosts: string[];
+      selectors: { current: string; new: string; confirm?: string | null; submit?: string | null };
+      success: { url_changes?: boolean; selector?: string | null; error_selector?: string | null };
+    }>(
+      `/v1/agents/${encodeURIComponent(this.#opts.agentId)}/browser/rotations`,
+      // Like authorising a fill: the agent's token names who it is for.
+      this.#opts.agentToken,
+      { session_id: this.#openSessionId(), binding_id: bindingId },
+    );
+    return {
+      kind: "rotation_grant",
+      rotationId: res.rotation_id,
+      bindingId: res.binding_id,
+      changePasswordUrl: res.change_password_url,
+      allowedHosts: res.allowed_hosts,
+      currentSelector: res.selectors.current,
+      newSelector: res.selectors.new,
+      ...(res.selectors.confirm ? { confirmSelector: res.selectors.confirm } : {}),
+      ...(res.selectors.submit ? { submitSelector: res.selectors.submit } : {}),
+      success: {
+        ...(res.success.url_changes ? { urlChanges: true } : {}),
+        ...(res.success.selector ? { selector: res.success.selector } : {}),
+        ...(res.success.error_selector ? { errorSelector: res.success.error_selector } : {}),
+      },
+    };
+  }
+
+  async takeRotationSecret(rotationId: string, which: "current" | "new"): Promise<SecretHandle> {
+    const res = await this.#raw(
+      `/v1/agents/${encodeURIComponent(this.#opts.agentId)}/browser/rotations/${encodeURIComponent(rotationId)}/secret`,
+      // As consuming a fill: never the agent's token.
+      this.#opts.userToken,
+      { which },
+    );
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    return SecretHandle.adopt(bytes, `rotation:${rotationId}:${which}`);
+  }
+
+  async finishRotation(rotationId: string, report: RotationReport): Promise<void> {
+    await this.#raw(
+      `/v1/agents/${encodeURIComponent(this.#opts.agentId)}/browser/rotations/${encodeURIComponent(rotationId)}/finish`,
+      this.#opts.userToken,
+      { outcome: report },
+    );
   }
 
   async audit(_event: AuditEvent): Promise<void> {

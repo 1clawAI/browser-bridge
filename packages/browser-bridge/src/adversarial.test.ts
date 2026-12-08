@@ -53,6 +53,7 @@ function backend(): VaultBackend & { asked: FillRequest[] } {
       fills: true,
       registration: false,
       capture: false,
+      rotation: false,
       checkout: false,
       signing: false,
       hitl: false,

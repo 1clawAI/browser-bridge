@@ -9,6 +9,7 @@ import { CdpGate } from "./cdp-policy.js";
 import type { CdpMessage, CdpTransport } from "./cdp-transport.js";
 import { FillEngine, type FillOutcome } from "./fill-engine.js";
 import { RegistrationEngine } from "./registration-engine.js";
+import { RotationEngine } from "./rotation-engine.js";
 import { CaptureEngine } from "./capture-engine.js";
 import { buildToolset, dispatchTool, type ToolDefinition, type ToolResult } from "./mcp-tools.js";
 import { PipeCdpTransport } from "./pipe-transport.js";
@@ -139,7 +140,7 @@ export type BridgeHandle = {
  * The hosted vault refuses bridges below a minimum, so this has to be a real
  * value rather than "unknown" — a version it cannot parse is turned away.
  */
-const BRIDGE_VERSION = "0.5.0";
+const BRIDGE_VERSION = "0.5.1";
 
 /**
  * Binds a backend's registration methods to the core's registration engine.
@@ -279,6 +280,78 @@ class CaptureAdapter {
   }
 }
 
+/**
+ * Binds a backend's rotation methods to the core's rotation engine. Like the
+ * other adapters, the engine never learns which backend it is talking to.
+ */
+class RotationAdapter {
+  readonly #engine: RotationEngine;
+  readonly #backend: VaultBackend;
+
+  constructor(
+    backend: VaultBackend,
+    transport: CdpTransport,
+    gate: CdpGate,
+    browserContextOf: (targetId: string) => string | undefined,
+    onError: (e: unknown) => void,
+    onStep: ((e: TraceEvent) => void) | undefined,
+  ) {
+    this.#backend = backend;
+    this.#engine = new RotationEngine({
+      transport,
+      gate,
+      browserContextOf,
+      takeSecret: (id, which) => {
+        if (!backend.takeRotationSecret) {
+          throw new Error("backend advertises rotation but cannot produce a secret");
+        }
+        return backend.takeRotationSecret(id, which);
+      },
+      finish: async (id, report) => {
+        if (!backend.finishRotation) {
+          throw new Error("backend advertises rotation but cannot finish one");
+        }
+        await backend.finishRotation(id, report);
+      },
+      onError,
+      ...(onStep !== undefined ? { onStep } : {}),
+    });
+  }
+
+  async rotate(bindingId: string, targetId: string): Promise<ToolResult> {
+    if (!this.#backend.beginRotation) return { status: "error", message: "rotation is not available" };
+    let decision;
+    try {
+      decision = await this.#backend.beginRotation(bindingId);
+    } catch (e) {
+      // The vault refuses a site nobody opted in, an agent whose policy cannot
+      // write the password, or a rotation already under way. The status says
+      // which without carrying the vault's text.
+      const status = (e as { status?: number }).status;
+      if (status === 403) return { status: "denied", reason: "rotation_not_allowed" };
+      if (status === 404) return { status: "denied", reason: "unknown_binding" };
+      if (status === 409) return { status: "denied", reason: "rotation_in_progress" };
+      throw e;
+    }
+    if (decision.kind !== "rotation_grant") {
+      return { status: "denied", reason: String(decision.reason ?? "policy_denied") };
+    }
+    const outcome = await this.#engine.rotate(targetId, decision);
+    switch (outcome.status) {
+      case "rotated":
+        return { status: "rotated", bindingId: outcome.bindingId };
+      case "unconfirmed":
+        return { status: "unconfirmed", bindingId: outcome.bindingId };
+      case "denied":
+        return { status: "denied", reason: outcome.reason };
+      case "rejected":
+        return { status: "rejected", reason: outcome.reason };
+      default:
+        return { status: "error", message: outcome.message };
+    }
+  }
+}
+
 /** Bumped by navigation; the fill re-checks it immediately before typing. */
 class Generations {
   readonly #byTarget = new Map<string, number>();
@@ -390,6 +463,15 @@ export async function startBridge(opts: BridgeOptions): Promise<BridgeHandle> {
     ? new RegistrationAdapter(
         backend, transport, gate,
         (e) => console.error(`[browser-bridge] registration failed: ${describeError(e)}`),
+        opts.onStep,
+      )
+    : undefined;
+
+  // Only constructed when the backend says it can rotate.
+  const rotations = backend.capabilities().rotation
+    ? new RotationAdapter(
+        backend, transport, gate, browserContextOf,
+        (e) => console.error(`[browser-bridge] rotation failed: ${describeError(e)}`),
         opts.onStep,
       )
     : undefined;
@@ -529,6 +611,7 @@ export async function startBridge(opts: BridgeOptions): Promise<BridgeHandle> {
         // capability can differ from a method's existence on a driver, and the
         // tool must not work in that gap.
         ...(registrations ? { register: (siteId: string) => registrations.register(siteId) } : {}),
+        ...(rotations ? { rotate: (bindingId: string, targetId: string) => rotations.rotate(bindingId, targetId) } : {}),
         ...(captures ? { capture: (siteId: string, targetId: string) => captures.capture(siteId, targetId) } : {}),
         submitCode: (handle: string, code: string) => submitCode(handle, code),
         // The executor is the only path from a tool call to a credential, and

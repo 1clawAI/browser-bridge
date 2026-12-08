@@ -1,6 +1,6 @@
 {
   "name": "@1claw/browser-bridge-protocol",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "main": "./dist/index.js",

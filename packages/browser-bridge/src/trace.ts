@@ -33,7 +33,7 @@
  *   caller's responsibility once `onStep` hands it over.
  */
 export type TraceEvent = {
-  readonly op: "fill" | "registration" | "capture";
+  readonly op: "fill" | "registration" | "capture" | "rotation";
   /** bindingId, registrationId or entryId — whichever the operation has. */
   readonly id: string;
   /**

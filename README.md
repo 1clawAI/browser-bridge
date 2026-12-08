@@ -447,6 +447,45 @@ instead, so the value does not arrive with the label attached.
 Like registration, **nothing is stored unless a value was actually read**:
 `{"status":"rejected","reason":"no_value_found"}` means the vault is untouched.
 
+### Changing a site's password (rotation)
+
+With the hosted vault, an agent can change a site's password to a new one the
+vault generates, without the agent ever seeing either password. It is off for
+every site until the account owner turns it on for that site, once, with a
+passkey confirmation:
+
+```
+PUT /v1/browser/credentials/{binding_id}/rotation
+X-Auth-Confirm: <step-up token>
+{
+  "enabled": true,
+  "change_password_url": "https://app.example.com/settings/password",
+  "selectors": { "current": "#current", "new": "#new", "confirm": "#confirm", "submit": "#save" },
+  "success": { "selector": ".password-changed", "error_selector": ".error" },
+  "password_policy": { "length": 24, "symbols": true }
+}
+```
+
+The change-password page must be on one of the login's allowed hosts, and a
+success signal is required: the vault switches the stored password on that
+signal alone. The agent's vault policy must allow both reading and writing the
+password.
+
+The agent then calls `rotate_credential` with the binding and the tab that is
+signed in to the site. The bridge opens the change-password page in that tab's
+browser session (windowed, so the agent cannot watch), types the current
+password and the new one, submits, and reports what the site showed:
+
+| Result | Stored password | Why |
+|---|---|---|
+| `rotated` | switched to the new one | the site showed its success signal |
+| `rejected` | unchanged | nothing was submitted, or the site showed its error |
+| `unconfirmed` | unchanged; the new one is kept beside it (`<path>.pending-rotation`) and the owner is emailed | submitted, but the site said nothing either way, so it may have taken it |
+
+The vault generates and saves the new password before anything is typed, so a
+crash between the site accepting it and the vault switching to it never loses
+it. The owner is emailed after every rotation. One rotation per site at a time.
+
 ### With the hosted vault
 
 The quickest way to set up a site needs no 1Claw key at all: ask for a hosted

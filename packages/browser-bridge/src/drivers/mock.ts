@@ -97,6 +97,7 @@ export class MockVaultDriver implements VaultBackend {
       // exists and always fails teaches an agent to retry.
       registration: false,
       capture: false,
+      rotation: false,
       checkout: false,
       signing: false,
       hitl: false,

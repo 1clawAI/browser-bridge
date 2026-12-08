@@ -4,10 +4,13 @@
 import type {
   AuditEvent,
   Capabilities,
+  Denied,
   FillDecision,
   FillRequest,
   GuardrailSnapshot,
   Grant,
+  RotationGrant,
+  RotationReport,
   Session,
   SessionCtx,
 } from "@1claw/browser-bridge-protocol";
@@ -73,6 +76,12 @@ export interface VaultBackend {
   beginCapture?(req: unknown): Promise<unknown>;
   commitCapture?(id: string, secret: SecretHandle): Promise<unknown>;
   cancelCapture?(id: string): Promise<void>;
+  // Rotation: the vault generates and stages the new password at begin; the
+  // two passwords come out once each as handles; finish reports what the
+  // site showed, and only "confirmed" switches the stored password.
+  beginRotation?(bindingId: string): Promise<RotationGrant | Denied>;
+  takeRotationSecret?(rotationId: string, which: "current" | "new"): Promise<SecretHandle>;
+  finishRotation?(rotationId: string, report: RotationReport): Promise<void>;
   authorizeCheckout?(req: unknown): Promise<unknown>;
   authorizeSignature?(req: unknown): Promise<unknown>;
 }
@@ -87,6 +96,7 @@ export const CAPABILITY_TOOLS: Readonly<Record<keyof Capabilities, readonly stri
   fills: ["request_fill", "get_fill_status", "submit_code"],
   registration: ["begin_credential_registration", "get_registration_status", "cancel_registration"],
   capture: ["begin_credential_capture"],
+  rotation: ["rotate_credential"],
   checkout: ["request_checkout"],
   signing: ["request_signature"],
   hitl: ["get_approval_status"],

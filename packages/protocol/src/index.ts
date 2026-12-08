@@ -33,6 +33,11 @@ export type Capabilities = {
    * registration.
    */
   readonly capture: boolean;
+  /**
+   * Change a site's password to a vault-generated one, on a site a human has
+   * opted in to rotation. Gated by backend *and* by that opt-in.
+   */
+  readonly rotation: boolean;
   readonly checkout: boolean;
   readonly signing: boolean;
   /** Human-in-the-loop approvals are available and enforceable. */
@@ -238,6 +243,49 @@ export type RegistrationOutcome =
   | { readonly status: "registered"; readonly bindingId: string }
   | { readonly status: "denied"; readonly reason: DenyReason }
   | { readonly status: "rejected"; readonly reason: "site_rejected_password" | "no_success_signal" }
+  | { readonly status: "error"; readonly message: string };
+
+/**
+ * Permission to rotate one site's password.
+ *
+ * Carries no password. The current and the new one are fetched separately,
+ * each once, as `SecretHandle`s. Everything here comes from the rotation
+ * settings a human saved for the site, never from the agent: the agent names
+ * only the binding.
+ */
+export type RotationGrant = {
+  readonly kind: "rotation_grant";
+  readonly rotationId: string;
+  readonly bindingId: string;
+  readonly changePasswordUrl: string;
+  /** The change-password page must land on one of these. */
+  readonly allowedHosts: readonly string[];
+  readonly currentSelector: string;
+  readonly newSelector: string;
+  /** The "type it again" field, when the form has one. */
+  readonly confirmSelector?: string;
+  readonly submitSelector?: string;
+  /** How the bridge decides the site took the new password. */
+  readonly success: RegistrationSuccess;
+};
+
+/**
+ * How a rotation ended, as the bridge reports it to the vault.
+ *
+ * `unconfirmed` is not a failure to be retried blindly: the site may have
+ * taken the new password. The vault keeps the new value so nothing is lost.
+ */
+export type RotationReport = "confirmed" | "rejected" | "unconfirmed";
+
+/** What the agent gets back. Never a password. */
+export type RotationOutcome =
+  | { readonly status: "rotated"; readonly bindingId: string }
+  | { readonly status: "denied"; readonly reason: string }
+  | {
+      readonly status: "rejected";
+      readonly reason: "site_rejected_password" | "change_page_not_found" | "wrong_host";
+    }
+  | { readonly status: "unconfirmed"; readonly bindingId: string }
   | { readonly status: "error"; readonly message: string };
 
 /**

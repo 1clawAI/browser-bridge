@@ -10,11 +10,11 @@ import type { VaultBackend } from "./vault-backend.js";
 const PASSWORD = "hunter2-correct-horse";
 
 const SAAS: Capabilities = {
-  fills: true, registration: false, capture: false, checkout: true, signing: true,
+  fills: true, registration: false, capture: false, rotation: false, checkout: true, signing: true,
   hitl: true, centralAudit: true, shadowReports: true,
 };
 const COMMUNITY: Capabilities = {
-  fills: true, registration: false, capture: false, checkout: false, signing: false,
+  fills: true, registration: false, capture: false, rotation: false, checkout: false, signing: false,
   hitl: false, centralAudit: false, shadowReports: false,
 };
 
@@ -162,5 +162,29 @@ describe("dispatch refuses what it should", () => {
     const passed = spy.mock.calls[0]![0];
     expect(passed.tabOrigin).toBe("https://app.example.com");
     expect(passed.frameOrigin).toBe("https://app.example.com");
+  });
+});
+
+describe("rotate_credential", () => {
+  const ROTATING: Capabilities = { ...COMMUNITY, rotation: true };
+  it("exists only on a backend that can rotate", () => {
+    expect(buildToolset(COMMUNITY).map((t) => t.name)).not.toContain("rotate_credential");
+    expect(buildToolset(ROTATING).map((t) => t.name)).toContain("rotate_credential");
+  });
+  it("takes a binding and a tab, and nothing that could choose where or what", () => {
+    const tool = buildToolset(ROTATING).find((t) => t.name === "rotate_credential")!;
+    const schema = tool.inputSchema as { properties: Record<string, unknown>; required: string[]; additionalProperties: boolean };
+    expect(Object.keys(schema.properties).sort()).toEqual(["binding_id", "target_id"]);
+    expect(schema.required.sort()).toEqual(["binding_id", "target_id"]);
+    expect(schema.additionalProperties).toBe(false);
+  });
+  it("needs both, and passes them to the rotation", async () => {
+    const rotate = vi.fn(async () => ({ status: "rotated", bindingId: "b1" }) as ToolResult);
+    const c = { ...ctx(backend(ROTATING)), rotate };
+    expect(await dispatchTool("rotate_credential", { target_id: "t1" }, c)).toMatchObject({ status: "error" });
+    expect(await dispatchTool("rotate_credential", { binding_id: "b1" }, c)).toMatchObject({ status: "error" });
+    expect(rotate).not.toHaveBeenCalled();
+    expect(await dispatchTool("rotate_credential", { binding_id: "b1", target_id: "t1" }, c)).toEqual({ status: "rotated", bindingId: "b1" });
+    expect(rotate).toHaveBeenCalledWith("b1", "t1");
   });
 });
