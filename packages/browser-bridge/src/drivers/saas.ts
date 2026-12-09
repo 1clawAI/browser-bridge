@@ -337,8 +337,10 @@ export class SaasDriver implements VaultBackend {
       binding_id: string;
       change_password_url: string;
       allowed_hosts: string[];
-      selectors: { current: string; new: string; confirm?: string | null; submit?: string | null };
-      success: { url_changes?: boolean; selector?: string | null; error_selector?: string | null };
+      selectors: { current?: string | null; new?: string | null; confirm?: string | null; submit?: string | null };
+      success: { url_changes?: boolean; selector?: string | null; error_selector?: string | null; form_gone?: boolean };
+      has_totp?: boolean;
+      totp_selector?: string | null;
     }>(
       `/v1/agents/${encodeURIComponent(this.#opts.agentId)}/browser/rotations`,
       // Like authorising a fill: the agent's token names who it is for.
@@ -351,19 +353,22 @@ export class SaasDriver implements VaultBackend {
       bindingId: res.binding_id,
       changePasswordUrl: res.change_password_url,
       allowedHosts: res.allowed_hosts,
-      currentSelector: res.selectors.current,
-      newSelector: res.selectors.new,
+      ...(res.selectors.current ? { currentSelector: res.selectors.current } : {}),
+      ...(res.selectors.new ? { newSelector: res.selectors.new } : {}),
       ...(res.selectors.confirm ? { confirmSelector: res.selectors.confirm } : {}),
       ...(res.selectors.submit ? { submitSelector: res.selectors.submit } : {}),
+      ...(res.has_totp ? { hasTotp: true } : {}),
+      ...(res.totp_selector ? { totpSelector: res.totp_selector } : {}),
       success: {
         ...(res.success.url_changes ? { urlChanges: true } : {}),
         ...(res.success.selector ? { selector: res.success.selector } : {}),
         ...(res.success.error_selector ? { errorSelector: res.success.error_selector } : {}),
+        ...(res.success.form_gone ? { formGone: true } : {}),
       },
     };
   }
 
-  async takeRotationSecret(rotationId: string, which: "current" | "new"): Promise<SecretHandle> {
+  async takeRotationSecret(rotationId: string, which: "current" | "new" | "totp"): Promise<SecretHandle> {
     const res = await this.#raw(
       `/v1/agents/${encodeURIComponent(this.#opts.agentId)}/browser/rotations/${encodeURIComponent(rotationId)}/secret`,
       // As consuming a fill: never the agent's token.

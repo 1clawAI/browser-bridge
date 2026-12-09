@@ -42,6 +42,9 @@ let origin = "";
 let port = 0;
 /** The password the site currently has. */
 let sitePassword = OLD;
+/** A change waiting for the authenticator code (the TOTP flow). */
+let pendingPassword: string | null = null;
+const CODE = "123456";
 
 const form = (action: string, error: boolean) => `<!doctype html><body>
   ${error ? '<p class="error">That did not work</p>' : ""}
@@ -77,6 +80,35 @@ beforeAll(async () => {
       res.writeHead(302, { location: `http://localhost:${port}/settings/password` });
       return res.end();
     }
+    // Forms with no ids, found by the bridge: autocomplete hints, or three
+    // plain password fields in order, or two that cannot be told apart.
+    if (req.method === "GET" && url.pathname.startsWith("/auto/")) {
+      const kind = url.pathname.slice("/auto/".length);
+      const inputs =
+        kind === "hints"
+          ? `<input name="current" type="password" autocomplete="current-password">
+             <input name="new" type="password" autocomplete="new-password">
+             <input name="confirm" type="password" autocomplete="new-password">`
+          : kind === "three"
+            ? `<input name="current" type="password"><input name="new" type="password"><input name="confirm" type="password">`
+            : `<input name="current" type="password"><input name="new" type="password">`;
+      return html(`<!doctype html><body>${url.searchParams.has("error") ? "<p>Wrong password</p>" : ""}
+        <form action="${url.pathname}" method="post">${inputs}<button type="submit">Save</button></form></body>`);
+    }
+    if (req.method === "GET" && url.pathname === "/totp/password") {
+      return html(`<!doctype html><body><form action="/totp/password" method="post">
+        <input name="current" type="password" autocomplete="current-password">
+        <input name="new" type="password" autocomplete="new-password">
+        <input name="confirm" type="password" autocomplete="new-password">
+        <button type="submit">Save</button></form></body>`);
+    }
+    if (req.method === "GET" && url.pathname === "/totp/code") {
+      return html(`<!doctype html><body><form action="/totp/code" method="post">
+        <input name="code" autocomplete="one-time-code" inputmode="numeric"><button type="submit">Verify</button></form></body>`);
+    }
+    if (req.method === "GET" && url.pathname === "/done-plain") {
+      return html("<!doctype html><body><p>All set.</p></body>");
+    }
     if (req.method === "GET" && url.pathname === "/settings/done") {
       return html('<!doctype html><body><p class="changed">Password changed</p></body>');
     }
@@ -85,11 +117,27 @@ beforeAll(async () => {
       req.on("data", (c) => (body += c));
       req.on("end", () => {
         const f = new URLSearchParams(body);
+        if (url.pathname === "/totp/password") {
+          const good = f.get("current") === sitePassword && f.get("new") === f.get("confirm");
+          if (good) pendingPassword = f.get("new");
+          res.writeHead(302, { location: good ? "/totp/code" : "/totp/password?error=1" });
+          return res.end();
+        }
+        if (url.pathname === "/totp/code") {
+          const good = pendingPassword !== null && f.get("code") === CODE;
+          if (good) sitePassword = pendingPassword!;
+          pendingPassword = null;
+          res.writeHead(302, { location: good ? "/done-plain" : "/totp/code?error=1" });
+          return res.end();
+        }
         const ok = f.get("current") === sitePassword && f.get("new") === f.get("confirm") && (f.get("new") ?? "").length >= 12;
         if (ok) sitePassword = f.get("new") ?? sitePassword;
         // The silent page changes the password and then says nothing.
-        const to =
-          url.pathname === "/settings/silent"
+        const to = url.pathname.startsWith("/auto/")
+          ? ok
+            ? "/done-plain"
+            : `${url.pathname}?error=1`
+          : url.pathname === "/settings/silent"
             ? "/settings/silent"
             : ok
               ? "/settings/done"
@@ -131,9 +179,10 @@ function backend(current = OLD) {
   return {
     taken,
     reports,
-    takeSecret: async (_id: string, which: "current" | "new") => {
+    takeSecret: async (_id: string, which: "current" | "new" | "totp") => {
       taken.push(which);
-      return SecretHandle.adopt(new TextEncoder().encode(which === "current" ? current : NEW), `test:${which}`);
+      const v = which === "current" ? current : which === "new" ? NEW : CODE;
+      return SecretHandle.adopt(new TextEncoder().encode(v), `test:${which}`);
     },
     finish: async (_id: string, r: RotationReport) => {
       reports.push(r);
@@ -151,6 +200,7 @@ describe.skipIf(!HAVE_CHROME)("rotating a password against a real change-passwor
   });
   beforeEach(() => {
     sitePassword = OLD;
+    pendingPassword = null;
   });
 
   const engine = (b: ReturnType<typeof backend>, settleMs = 6000) =>
@@ -187,6 +237,60 @@ describe.skipIf(!HAVE_CHROME)("rotating a password against a real change-passwor
     expect(out).toEqual({ status: "rejected", reason: "change_page_not_found" });
     expect(b.taken).toEqual([]);
     expect(b.reports).toEqual(["rejected"]);
+  });
+
+  const auto = (path: string): RotationGrant => {
+    const g = grant(path, { success: { formGone: true } });
+    const { currentSelector: _c, newSelector: _n, confirmSelector: _f, submitSelector: _s, ...rest } = g;
+    return rest as RotationGrant;
+  };
+
+  it("finds the fields by autocomplete and counts the form disappearing as success", async () => {
+    const b = backend();
+    const out = await engine(b).rotate("agent-tab", auto("/auto/hints"));
+    expect(out).toEqual({ status: "rotated", bindingId: "bind-1" });
+    expect(sitePassword).toBe(NEW);
+    expect(b.reports).toEqual(["confirmed"]);
+  });
+
+  it("finds three unlabelled password fields in order", async () => {
+    const b = backend();
+    const out = await engine(b).rotate("agent-tab", auto("/auto/three"));
+    expect(out).toEqual({ status: "rotated", bindingId: "bind-1" });
+    expect(sitePassword).toBe(NEW);
+  });
+
+  it("never reads a re-rendered form as success, even at a different URL", async () => {
+    const b = backend("not-the-current-one");
+    const out = await engine(b, 2500).rotate("agent-tab", auto("/auto/hints"));
+    expect(out).toEqual({ status: "unconfirmed", bindingId: "bind-1" });
+    expect(sitePassword).toBe(OLD);
+    expect(b.reports).toEqual(["unconfirmed"]);
+  });
+
+  it("types nothing when two password fields cannot be told apart", async () => {
+    const b = backend();
+    const out = await engine(b, 2500).rotate("agent-tab", auto("/auto/ambiguous"));
+    expect(out).toEqual({ status: "rejected", reason: "fields_not_found" });
+    expect(b.taken).toEqual([]);
+    expect(b.reports).toEqual(["rejected"]);
+  });
+
+  it("answers an authenticator-code prompt after the change, for a login with a key", async () => {
+    const b = backend();
+    const out = await engine(b).rotate("agent-tab", { ...auto("/totp/password"), hasTotp: true });
+    expect(out).toEqual({ status: "rotated", bindingId: "bind-1" });
+    expect(sitePassword).toBe(NEW);
+    expect(b.taken).toEqual(["current", "new", "totp"]);
+  });
+
+  it("reports unconfirmed, never rotated, when a code is asked for and the login has no key", async () => {
+    const b = backend();
+    const out = await engine(b, 2500).rotate("agent-tab", auto("/totp/password"));
+    expect(out).toEqual({ status: "unconfirmed", bindingId: "bind-1" });
+    expect(sitePassword).toBe(OLD);
+    expect(b.taken).toEqual(["current", "new"]);
+    expect(b.reports).toEqual(["unconfirmed"]);
   });
 
   it("types nothing when the change page redirects off the site's hosts", async () => {

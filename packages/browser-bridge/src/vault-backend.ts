@@ -80,7 +80,7 @@ export interface VaultBackend {
   // two passwords come out once each as handles; finish reports what the
   // site showed, and only "confirmed" switches the stored password.
   beginRotation?(bindingId: string): Promise<RotationGrant | Denied>;
-  takeRotationSecret?(rotationId: string, which: "current" | "new"): Promise<SecretHandle>;
+  takeRotationSecret?(rotationId: string, which: "current" | "new" | "totp"): Promise<SecretHandle>;
   finishRotation?(rotationId: string, report: RotationReport): Promise<void>;
   authorizeCheckout?(req: unknown): Promise<unknown>;
   authorizeSignature?(req: unknown): Promise<unknown>;

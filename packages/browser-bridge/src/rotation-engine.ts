@@ -1,6 +1,7 @@
 // Copyright (C) 2026 1Claw Enterprises, Inc.
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
+import { DEFAULT_TOTP_SELECTOR } from "./fill-engine.js";
 import { hostAllowed, hostOf } from "./host-match.js";
 import { describeError } from "./safe-error.js";
 import type { RotationGrant, RotationOutcome, RotationReport } from "@1claw/browser-bridge-protocol";
@@ -18,7 +19,7 @@ export type RotationEngineDeps = {
    */
   readonly browserContextOf?: (targetId: string) => string | undefined;
   /** Each password once. Same contract as consuming a fill grant. */
-  readonly takeSecret: (rotationId: string, which: "current" | "new") => Promise<SecretHandle>;
+  readonly takeSecret: (rotationId: string, which: "current" | "new" | "totp") => Promise<SecretHandle>;
   /** Tells the vault what the site showed. Only "confirmed" switches the password. */
   readonly finish: (rotationId: string, report: RotationReport) => Promise<void>;
   readonly onError?: (error: unknown) => void;
@@ -101,7 +102,9 @@ export class RotationEngine {
       await transport.send({ sessionId, method: "Runtime.enable" });
       // The saved settings' URL, never the agent's.
       await transport.send({ sessionId, method: "Page.navigate", params: { url: grant.changePasswordUrl } });
-      const formReady = await this.#waitFor(sessionId, grant.currentSelector, settleMs).then(
+      // With no selector saved, wait for any password field; the finder below
+      // decides which is which.
+      const formReady = await this.#waitFor(sessionId, grant.currentSelector ?? 'input[type="password"]', settleMs).then(
         () => true,
         () => false,
       );
@@ -120,32 +123,40 @@ export class RotationEngine {
         return { status: "rejected", reason: "change_page_not_found" };
       }
 
+      const fields = await this.#resolveFields(sessionId, grant);
+      if (!fields) {
+        this.#trace(grant.rotationId, "find_fields", false, "the password fields could not be told apart");
+        await report("rejected");
+        return { status: "rejected", reason: "fields_not_found" };
+      }
+      this.#trace(grant.rotationId, "find_fields", true, `${fields.current} | ${fields.next}${fields.confirm ? ` | ${fields.confirm}` : ""}`);
+
       current = await takeSecret(grant.rotationId, "current");
-      await this.#typeSecret(sessionId, grant.currentSelector, current);
+      await this.#typeSecret(sessionId, fields.current, current);
       current = undefined;
-      this.#trace(grant.rotationId, "type_current", true, grant.currentSelector);
+      this.#trace(grant.rotationId, "type_current", true, fields.current);
 
       next = await takeSecret(grant.rotationId, "new");
       // One handle, typed into "new" and "confirm" inside the same `use`, so
       // the value is decoded once and the buffer zeroed after both.
-      const fields = [grant.newSelector, ...(grant.confirmSelector ? [grant.confirmSelector] : [])];
+      const newFields = [fields.next, ...(fields.confirm ? [fields.confirm] : [])];
       const text = next.use((bytes) => new TextDecoder().decode(bytes));
       next = undefined;
-      for (const selector of fields) {
+      for (const selector of newFields) {
         await this.#focus(sessionId, selector);
         await transport.send({ sessionId, method: "Input.insertText", params: { text } });
       }
-      this.#trace(grant.rotationId, "type_new", true, fields.join(", "));
+      this.#trace(grant.rotationId, "type_new", true, newFields.join(", "));
 
       submitted = true;
       if (grant.submitSelector) {
         await this.#eval(sessionId, `document.querySelector(${JSON.stringify(grant.submitSelector)})?.click()`);
       } else {
-        await this.#eval(sessionId, `document.querySelector(${JSON.stringify(grant.newSelector)})?.form?.requestSubmit()`);
+        await this.#eval(sessionId, `document.querySelector(${JSON.stringify(fields.next)})?.form?.requestSubmit()`);
       }
       this.#trace(grant.rotationId, "submit", true, grant.submitSelector ?? "(form.requestSubmit())");
 
-      const verdict = await this.#settle(sessionId, grant, before, settleMs);
+      const verdict = await this.#settle(sessionId, grant, fields.next, before, settleMs, () => this.#answerCode(sessionId, grant));
       this.#trace(grant.rotationId, "settle", verdict === "ok", verdict, await this.#screenshot(sessionId));
       if (verdict === "rejected") {
         await report("rejected");
@@ -207,15 +218,75 @@ export class RotationEngine {
     }
   }
 
+  /**
+   * Which field is which. A saved selector wins for its field; any field
+   * without one is found by `autocomplete` ("current-password", then
+   * "new-password", one or two of them), or, with no autocomplete hints at
+   * all, a page with exactly three visible password fields taken in order.
+   * Anything else is ambiguous and returns null: guessing here is how a new
+   * password lands in the wrong box.
+   */
+  async #resolveFields(
+    sessionId: string,
+    grant: RotationGrant,
+  ): Promise<{ current: string; next: string; confirm?: string } | null> {
+    if (grant.currentSelector && grant.newSelector) {
+      return { current: grant.currentSelector, next: grant.newSelector, ...(grant.confirmSelector ? { confirm: grant.confirmSelector } : {}) };
+    }
+    const found = (await this.#eval(
+      sessionId,
+      `(() => {
+        const visible = (el) => !el.disabled && el.offsetParent !== null && el.type === "password";
+        const all = Array.from(document.querySelectorAll('input[type="password"]')).filter(visible);
+        const ac = (el) => (el.getAttribute("autocomplete") || "").toLowerCase();
+        const cur = all.filter((el) => ac(el).includes("current-password"));
+        const neu = all.filter((el) => ac(el).includes("new-password"));
+        let pick = null;
+        if (cur.length === 1 && (neu.length === 1 || neu.length === 2)) pick = [cur[0], neu[0], neu[1]];
+        else if (cur.length === 0 && neu.length === 0 && all.length === 3) pick = all;
+        if (!pick) return null;
+        const names = ["current", "new", "confirm"];
+        pick.forEach((el, i) => { if (el) el.setAttribute("data-oneclaw-rot", names[i]); });
+        return { confirm: !!pick[2] };
+      })()`,
+    )) as { confirm: boolean } | null | undefined;
+    const tag = (n: string) => `[data-oneclaw-rot="${n}"]`;
+    if (!found) {
+      // A partial set of saved selectors with nothing to fill the rest.
+      return null;
+    }
+    return {
+      current: grant.currentSelector ?? tag("current"),
+      next: grant.newSelector ?? tag("new"),
+      ...(grant.confirmSelector ? { confirm: grant.confirmSelector } : found.confirm ? { confirm: tag("confirm") } : {}),
+    };
+  }
+
   /** Error signal first: a page can show both. */
   async #settle(
     sessionId: string,
     grant: RotationGrant,
+    _newField: string,
     urlBefore: string,
     settleMs: number,
+    answerCode: () => Promise<void>,
   ): Promise<"ok" | "rejected" | "unknown"> {
     const deadline = Date.now() + settleMs;
+    const codeSelector = grant.totpSelector ?? DEFAULT_TOTP_SELECTOR;
+    let codeAnswered = false;
+    // "Form gone" must hold on a loaded page twice in a row: mid-navigation
+    // there is briefly no form and no code prompt, which is not success.
+    let goneStreak = 0;
     while (Date.now() < deadline) {
+      // A code prompt first, before any success signal: a code page usually
+      // has no password fields and a new URL, and must not read as success.
+      if (!codeAnswered && (await this.#present(sessionId, codeSelector))) {
+        if (!grant.hasTotp) return "unknown"; // a code this login cannot give
+        await answerCode();
+        codeAnswered = true;
+        await new Promise((r) => setTimeout(r, POLL_MS));
+        continue;
+      }
       if (grant.success.errorSelector && (await this.#present(sessionId, grant.success.errorSelector))) {
         return "rejected";
       }
@@ -226,9 +297,47 @@ export class RotationEngine {
         const now = await this.#url(sessionId);
         if (now && now !== urlBefore) return "ok";
       }
+      // "Form gone" means no visible password field is left on the page, not
+      // that the field we tagged is missing: an error page that re-renders the
+      // form (at the same or another URL) shows password fields again, and
+      // must never read as success.
+      if (grant.success.formGone) {
+        const gone = (await this.#visiblePasswordFields(sessionId)) === 0 && (await this.#loaded(sessionId));
+        goneStreak = gone ? goneStreak + 1 : 0;
+        if (goneStreak >= 2) return "ok";
+      }
       await new Promise((r) => setTimeout(r, POLL_MS));
     }
     return "unknown";
+  }
+
+  /** Type the login's current authenticator code into the prompt and submit it. */
+  async #answerCode(sessionId: string, grant: RotationGrant): Promise<void> {
+    const selector = grant.totpSelector ?? DEFAULT_TOTP_SELECTOR;
+    const code = await this.#deps.takeSecret(grant.rotationId, "totp");
+    await this.#typeSecret(sessionId, selector, code);
+    this.#trace(grant.rotationId, "type_code", true, selector);
+    await this.#eval(
+      sessionId,
+      `(() => { const f = document.querySelector(${JSON.stringify(selector)}); if (f && f.form) f.form.requestSubmit(); })()`,
+    );
+  }
+
+  /** The page finished loading and has content (not a blank in-between). */
+  async #loaded(sessionId: string): Promise<boolean> {
+    const v = await this.#eval(
+      sessionId,
+      `document.readyState === "complete" && location.href !== "about:blank" && !!document.body && document.body.children.length > 0`,
+    );
+    return v === true;
+  }
+
+  async #visiblePasswordFields(sessionId: string): Promise<number> {
+    const n = await this.#eval(
+      sessionId,
+      `Array.from(document.querySelectorAll('input[type="password"]')).filter((el) => el.offsetParent !== null).length`,
+    );
+    return typeof n === "number" ? n : 1;
   }
 
   async #waitFor(sessionId: string, selector: string, timeoutMs: number): Promise<void> {

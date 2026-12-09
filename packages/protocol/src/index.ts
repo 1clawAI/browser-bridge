@@ -234,6 +234,8 @@ export type RegistrationSuccess = {
   readonly selector?: string;
   /** A selector whose presence means the attempt failed. Checked first. */
   readonly errorSelector?: string;
+  /** Success is the form disappearing, or the URL changing. */
+  readonly formGone?: boolean;
 };
 
 export type RegistrationDecision = RegistrationGrant | Denied;
@@ -260,11 +262,20 @@ export type RotationGrant = {
   readonly changePasswordUrl: string;
   /** The change-password page must land on one of these. */
   readonly allowedHosts: readonly string[];
-  readonly currentSelector: string;
-  readonly newSelector: string;
+  /**
+   * Left out, the bridge finds the field itself: `autocomplete=
+   * "current-password"` / `"new-password"`, or a page with exactly three
+   * visible password fields in order. Ambiguous means nothing is typed.
+   */
+  readonly currentSelector?: string;
+  readonly newSelector?: string;
   /** The "type it again" field, when the form has one. */
   readonly confirmSelector?: string;
   readonly submitSelector?: string;
+  /** The login has an authenticator key: a code prompt after submit is answered. */
+  readonly hasTotp?: boolean;
+  /** Where the code goes; defaults to common one-time-code fields. */
+  readonly totpSelector?: string;
   /** How the bridge decides the site took the new password. */
   readonly success: RegistrationSuccess;
 };
@@ -283,7 +294,7 @@ export type RotationOutcome =
   | { readonly status: "denied"; readonly reason: string }
   | {
       readonly status: "rejected";
-      readonly reason: "site_rejected_password" | "change_page_not_found" | "wrong_host";
+      readonly reason: "site_rejected_password" | "change_page_not_found" | "wrong_host" | "fields_not_found";
     }
   | { readonly status: "unconfirmed"; readonly bindingId: string }
   | { readonly status: "error"; readonly message: string };
