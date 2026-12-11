@@ -20,7 +20,9 @@ const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
 
 /** Whether `path` (relative to the package root) is covered by `files`. */
 function published(path: string): boolean {
-  const p = normalize(path).replace(/^\.\//, "");
+  // `normalize` and `relative` answer with backslashes on Windows; `files`
+  // is always written with forward slashes.
+  const p = normalize(path).replace(/\\/g, "/").replace(/^\.\//, "");
   return pkg.files.some((f) => p === f || p.startsWith(`${f.replace(/\/$/, "")}/`));
 }
 
