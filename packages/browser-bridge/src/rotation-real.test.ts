@@ -226,7 +226,7 @@ describe.skipIf(!HAVE_CHROME)("rotating a password against a real change-passwor
   it("reports unconfirmed when the site takes it but says nothing, so the new password is kept", async () => {
     const b = backend();
     const out = await engine(b, 2500).rotate("agent-tab", grant("/settings/silent"));
-    expect(out).toEqual({ status: "unconfirmed", bindingId: "bind-1" });
+    expect(out).toEqual({ status: "unconfirmed", bindingId: "bind-1", reason: "no_signal" });
     expect(sitePassword).toBe(NEW);
     expect(b.reports).toEqual(["unconfirmed"]);
   });
@@ -263,7 +263,7 @@ describe.skipIf(!HAVE_CHROME)("rotating a password against a real change-passwor
   it("never reads a re-rendered form as success, even at a different URL", async () => {
     const b = backend("not-the-current-one");
     const out = await engine(b, 2500).rotate("agent-tab", auto("/auto/hints"));
-    expect(out).toEqual({ status: "unconfirmed", bindingId: "bind-1" });
+    expect(out).toEqual({ status: "unconfirmed", bindingId: "bind-1", reason: "no_signal" });
     expect(sitePassword).toBe(OLD);
     expect(b.reports).toEqual(["unconfirmed"]);
   });
@@ -293,7 +293,7 @@ describe.skipIf(!HAVE_CHROME)("rotating a password against a real change-passwor
   ])("never reports rotated when the site refuses the code (success by %s)", async (_name, over) => {
     const b = backend(OLD, "000000");
     const out = await engine(b, 2500).rotate("agent-tab", { ...auto("/totp/password"), hasTotp: true, ...over });
-    expect(out).toEqual({ status: "unconfirmed", bindingId: "bind-1" });
+    expect(out).toEqual({ status: "unconfirmed", bindingId: "bind-1", reason: "code_not_accepted" });
     expect(sitePassword).toBe(OLD);
     // The code is typed once, not retried.
     expect(b.taken).toEqual(["current", "new", "totp"]);
@@ -303,7 +303,7 @@ describe.skipIf(!HAVE_CHROME)("rotating a password against a real change-passwor
   it("reports unconfirmed, never rotated, when a code is asked for and the login has no key", async () => {
     const b = backend();
     const out = await engine(b, 2500).rotate("agent-tab", auto("/totp/password"));
-    expect(out).toEqual({ status: "unconfirmed", bindingId: "bind-1" });
+    expect(out).toEqual({ status: "unconfirmed", bindingId: "bind-1", reason: "code_needed" });
     expect(sitePassword).toBe(OLD);
     expect(b.taken).toEqual(["current", "new"]);
     expect(b.reports).toEqual(["unconfirmed"]);

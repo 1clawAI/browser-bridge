@@ -4,7 +4,7 @@
 import { DEFAULT_TOTP_SELECTOR } from "./fill-engine.js";
 import { hostAllowed, hostOf } from "./host-match.js";
 import { describeError } from "./safe-error.js";
-import type { RotationGrant, RotationOutcome, RotationReport } from "@1claw/browser-bridge-protocol";
+import type { RotationGrant, RotationOutcome, RotationReport, UnconfirmedReason } from "@1claw/browser-bridge-protocol";
 import type { CdpGate } from "./cdp-policy.js";
 import type { CdpTransport } from "./cdp-transport.js";
 import type { SecretHandle } from "./secret-handle.js";
@@ -156,15 +156,23 @@ export class RotationEngine {
       }
       this.#trace(grant.rotationId, "submit", true, grant.submitSelector ?? "(form.requestSubmit())");
 
-      const verdict = await this.#settle(sessionId, grant, fields.next, before, settleMs, () => this.#answerCode(sessionId, grant));
-      this.#trace(grant.rotationId, "settle", verdict === "ok", verdict, await this.#screenshot(sessionId));
+      const settled = await this.#settle(sessionId, grant, fields.next, before, settleMs, () => this.#answerCode(sessionId, grant));
+      const verdict = typeof settled === "string" ? settled : "unknown";
+      const why: UnconfirmedReason = typeof settled === "string" ? "no_signal" : settled.unknown;
+      this.#trace(
+        grant.rotationId,
+        "settle",
+        verdict === "ok",
+        verdict === "unknown" ? `unknown (${why})` : verdict,
+        await this.#screenshot(sessionId),
+      );
       if (verdict === "rejected") {
         await report("rejected");
         return { status: "rejected", reason: "site_rejected_password" };
       }
       if (verdict === "unknown") {
         await report("unconfirmed");
-        return { status: "unconfirmed", bindingId: grant.bindingId };
+        return { status: "unconfirmed", bindingId: grant.bindingId, reason: why };
       }
       await report("confirmed");
       return { status: "rotated", bindingId: grant.bindingId };
@@ -270,10 +278,13 @@ export class RotationEngine {
     urlBefore: string,
     settleMs: number,
     answerCode: () => Promise<void>,
-  ): Promise<"ok" | "rejected" | "unknown"> {
+  ): Promise<"ok" | "rejected" | { unknown: UnconfirmedReason }> {
     const deadline = Date.now() + settleMs;
     const codeSelector = grant.totpSelector ?? DEFAULT_TOTP_SELECTOR;
     let codeAnswered = false;
+    // The prompt was showing the last time the page was read, after a code
+    // had been typed: the reason given if time runs out like that.
+    let codeStillAsked = false;
     // "Form gone" must hold on a loaded page twice in a row: mid-navigation
     // there is briefly no form and no code prompt, which is not success.
     let goneStreak = 0;
@@ -282,7 +293,7 @@ export class RotationEngine {
       // A code prompt first, before any success signal: a code page usually
       // has no password fields and a new URL, and must not read as success.
       if (await this.#present(sessionId, codeSelector)) {
-        if (!grant.hasTotp) return "unknown"; // a code this login cannot give
+        if (!grant.hasTotp) return { unknown: "code_needed" }; // a code this login cannot give
         // Answered once already and the prompt is still (or again) there: the
         // code may have been refused. A code page has no password fields and
         // usually a new URL, so no success signal is read while it shows. It
@@ -291,11 +302,13 @@ export class RotationEngine {
           await answerCode();
           codeAnswered = true;
         }
+        codeStillAsked = codeAnswered;
         goneStreak = 0;
         movedStreak = 0;
         await new Promise((r) => setTimeout(r, POLL_MS));
         continue;
       }
+      codeStillAsked = false;
       if (grant.success.errorSelector && (await this.#present(sessionId, grant.success.errorSelector))) {
         return "rejected";
       }
@@ -326,7 +339,7 @@ export class RotationEngine {
       }
       await new Promise((r) => setTimeout(r, POLL_MS));
     }
-    return "unknown";
+    return { unknown: codeStillAsked ? "code_not_accepted" : "no_signal" };
   }
 
   /** Type the login's current authenticator code into the prompt and submit it. */

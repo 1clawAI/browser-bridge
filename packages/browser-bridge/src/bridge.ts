@@ -361,7 +361,11 @@ class RotationAdapter {
       case "rotated":
         return { status: "rotated", bindingId: outcome.bindingId };
       case "unconfirmed":
-        return { status: "unconfirmed", bindingId: outcome.bindingId };
+        return {
+          status: "unconfirmed",
+          bindingId: outcome.bindingId,
+          ...(outcome.reason ? { reason: outcome.reason } : {}),
+        };
       case "denied":
         return { status: "denied", reason: outcome.reason };
       case "rejected":

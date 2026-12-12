@@ -482,6 +482,11 @@ password and the new one, submits, and reports what the site showed:
 | `rejected` | unchanged | nothing was submitted, or the site showed its error |
 | `unconfirmed` | unchanged; the new one is kept beside it (`<path>-pending-rotation`) and the owner is emailed | submitted, but the site said nothing either way, so it may have taken it |
 
+An `unconfirmed` result carries `reason`: `code_needed` (the site asked for a
+one-time code and the login has no authenticator key saved), `code_not_accepted`
+(a code was typed and the site still asked for one) or `no_signal` (the site
+showed neither signal).
+
 The vault generates and saves the new password before anything is typed, so a
 crash between the site accepting it and the vault switching to it never loses
 it. The owner is emailed after every rotation. One rotation per site at a time.
@@ -497,8 +502,9 @@ in a 1Claw runtime. The CLI's container options, all off by default:
   (`GET /tools/<token>`, `POST /call/<token>` with `{name, args}`), with the
   same loopback, no-Origin and token rules as the CDP proxy. For
   `request_fill` the bridge reads the tab's origin and form itself.
-- `ONECLAW_BRIDGE_INFO_FILE`: write `{cdp_url, tools_url, tools_token}` there
-  (mode 0600) for the agent process to find.
+- `ONECLAW_BRIDGE_INFO_FILE`: write `{version, cdp_url, tools_url, tools_token}`
+  there (mode 0600) for the agent process to find. `version` is the bridge's
+  own; a running container keeps its image until it is restarted.
 - `ONECLAW_RUNTIME_ID`: inside a runtime, the agent token is renewed before it
   expires.
 
@@ -803,6 +809,11 @@ Each step is pinned by a test that a mutation confirms bites.
 Tools are **absent**, not disabled. A tool that exists and always fails teaches
 an agent to retry, and puts a runtime upsell in agent-visible output. On the
 community backend `request_checkout` is simply not registered.
+
+## Releases
+
+[CHANGELOG.md](CHANGELOG.md) lists every release and what, if anything, to do
+when upgrading.
 
 ## Develop
 

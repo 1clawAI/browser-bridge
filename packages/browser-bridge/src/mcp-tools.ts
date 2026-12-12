@@ -78,7 +78,16 @@ export type ToolResult =
    * stored password was not switched; the vault kept the new one and told the
    * account owner where. Do not retry until a sign-in shows which one works.
    */
-  | { readonly status: "unconfirmed"; readonly bindingId: string }
+  | {
+      readonly status: "unconfirmed";
+      readonly bindingId: string;
+      /**
+       * Why: `code_needed` (the site wanted a one-time code and none is
+       * saved), `code_not_accepted` (a code was typed and the site still
+       * asked for one), or `no_signal` (the site said nothing either way).
+       */
+      readonly reason?: "code_needed" | "code_not_accepted" | "no_signal";
+    }
   /** A site-generated secret was read and stored in the vault. Never the secret. */
   | { readonly status: "captured"; readonly entryId: string }
   /** The site did not accept it, or did not say so. Nothing was stored. */

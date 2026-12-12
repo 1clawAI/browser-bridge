@@ -288,6 +288,18 @@ export type RotationGrant = {
  */
 export type RotationReport = "confirmed" | "rejected" | "unconfirmed";
 
+/**
+ * Why a submitted change could not be confirmed. In every case the site may
+ * have taken the new password, so the stored one is not switched.
+ *
+ * - `code_needed`: the site asked for a one-time code and this login has no
+ *   authenticator key saved, so none was typed.
+ * - `code_not_accepted`: a code was typed and the site was still asking for
+ *   one when time ran out. It was most likely refused.
+ * - `no_signal`: the site showed neither its success nor its error signal.
+ */
+export type UnconfirmedReason = "code_needed" | "code_not_accepted" | "no_signal";
+
 /** What the agent gets back. Never a password. */
 export type RotationOutcome =
   | { readonly status: "rotated"; readonly bindingId: string }
@@ -296,7 +308,7 @@ export type RotationOutcome =
       readonly status: "rejected";
       readonly reason: "site_rejected_password" | "change_page_not_found" | "wrong_host" | "fields_not_found";
     }
-  | { readonly status: "unconfirmed"; readonly bindingId: string }
+  | { readonly status: "unconfirmed"; readonly bindingId: string; readonly reason?: UnconfirmedReason }
   | { readonly status: "error"; readonly message: string };
 
 /**

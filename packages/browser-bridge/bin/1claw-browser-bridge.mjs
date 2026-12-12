@@ -28,7 +28,7 @@
  *                              needs "--headless=new --no-sandbox --disable-dev-shm-usage")
  *   ONECLAW_BRIDGE_TOOLS       "1": also serve the MCP tools on loopback HTTP, for
  *                              an agent on the same machine (see tool-server.ts)
- *   ONECLAW_BRIDGE_INFO_FILE   write {cdp_url, tools_url, tools_token} here (mode
+ *   ONECLAW_BRIDGE_INFO_FILE   write {version, cdp_url, tools_url, tools_token} here (mode
  *                              0600) so an agent process can find the bridge
  *   ONECLAW_RUNTIME_ID         set inside a hosted 1Claw runtime: the agent token
  *                              is renewed before it expires
@@ -85,7 +85,15 @@ async function exposeForLocalAgent(bridge) {
   if (infoFile) {
     writeFileSync(
       infoFile,
-      JSON.stringify({ cdp_url: bridge.url, tools_url: tools?.url ?? null, tools_token: tools?.token ?? null }),
+      // `version` lets whoever runs this container see which bridge it has
+      // without asking the bridge: a running container keeps its image, so
+      // a new release reaches it only after a restart.
+      JSON.stringify({
+        version,
+        cdp_url: bridge.url,
+        tools_url: tools?.url ?? null,
+        tools_token: tools?.token ?? null,
+      }),
       { mode: 0o600 },
     );
   }
