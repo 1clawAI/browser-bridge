@@ -197,7 +197,7 @@ export async function sealVault(
   const header = { format: VAULT_FORMAT, kdf: { ...KDF }, salt: salt.toString("base64") };
   const key = await deriveKey(passphrase, salt, header.kdf);
 
-  const cipher = createCipheriv("aes-256-gcm", key, nonce);
+  const cipher = createCipheriv("aes-256-gcm", key, nonce, { authTagLength: TAG_BYTES });
   cipher.setAAD(aad(header));
   const ciphertext = Buffer.concat([
     cipher.update(Buffer.from(JSON.stringify(doc), "utf8")),
@@ -213,6 +213,8 @@ export async function sealVault(
   };
 }
 
+const TAG_BYTES = 16;
+
 /** Decrypt a vault. Throws on a wrong passphrase or a tampered file alike. */
 export async function openVault(file: VaultFile, passphrase: string): Promise<VaultContents> {
   if (file.format !== VAULT_FORMAT) {
@@ -220,10 +222,16 @@ export async function openVault(file: VaultFile, passphrase: string): Promise<Va
   }
   const salt = Buffer.from(file.salt, "base64");
   const key = await deriveKey(passphrase, salt, file.kdf);
-  const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(file.nonce, "base64"));
-  decipher.setAAD(aad(file));
-  decipher.setAuthTag(Buffer.from(file.tag, "base64"));
+  // The tag is read from the file. Node accepts a GCM tag as short as 4 bytes
+  // unless the length is pinned, and a short tag can be forged by guessing.
+  const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(file.nonce, "base64"), {
+    authTagLength: TAG_BYTES,
+  });
   try {
+    const tag = Buffer.from(file.tag, "base64");
+    if (tag.length !== TAG_BYTES) throw new Error("short tag");
+    decipher.setAAD(aad(file));
+    decipher.setAuthTag(tag);
     const plain = Buffer.concat([
       decipher.update(Buffer.from(file.ciphertext, "base64")),
       decipher.final(),

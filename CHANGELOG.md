@@ -3,6 +3,13 @@
 Every release of `@1claw/browser-bridge`, newest first. A release that changes
 how a result should be read says so under **What to do**.
 
+## Unreleased
+
+- **The local vault file's authentication tag must be 16 bytes.** A file whose
+  tag was shortened is refused with the same message as any other tampering.
+  Files written by the bridge always had 16-byte tags, so nothing changes for
+  an untouched file.
+
 ## 0.5.7 (2026-12-12)
 
 - **An `unconfirmed` password change says why.** The result of
