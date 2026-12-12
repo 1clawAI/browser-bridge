@@ -90,6 +90,13 @@ describe("the vault file", () => {
     expect(cut).toBe(wrong);
   }, SLOW);
 
+  it("gives the same message for a file with no nonce", async () => {
+    const file = await sealVault([ENTRY], PASSPHRASE);
+    const wrong = await openVault(file, "wrong-passphrase-here").catch((e: Error) => e.message);
+    const noNonce = await openVault({ ...file, nonce: "" }, PASSPHRASE).catch((e: Error) => e.message);
+    expect(noNonce).toBe(wrong);
+  }, SLOW);
+
   it("refuses a file whose KDF cost has been edited down", async () => {
     // The attack the AAD exists to stop: rewrite N to something trivial, then
     // brute-force the now-cheap derivation. The header is authenticated, so any
