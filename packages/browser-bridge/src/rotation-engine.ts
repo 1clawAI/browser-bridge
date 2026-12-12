@@ -277,13 +277,22 @@ export class RotationEngine {
     // "Form gone" must hold on a loaded page twice in a row: mid-navigation
     // there is briefly no form and no code prompt, which is not success.
     let goneStreak = 0;
+    let movedStreak = 0;
     while (Date.now() < deadline) {
       // A code prompt first, before any success signal: a code page usually
       // has no password fields and a new URL, and must not read as success.
-      if (!codeAnswered && (await this.#present(sessionId, codeSelector))) {
+      if (await this.#present(sessionId, codeSelector)) {
         if (!grant.hasTotp) return "unknown"; // a code this login cannot give
-        await answerCode();
-        codeAnswered = true;
+        // Answered once already and the prompt is still (or again) there: the
+        // code may have been refused. A code page has no password fields and
+        // usually a new URL, so no success signal is read while it shows. It
+        // is not answered twice; if it never goes away the result is unknown.
+        if (!codeAnswered) {
+          await answerCode();
+          codeAnswered = true;
+        }
+        goneStreak = 0;
+        movedStreak = 0;
         await new Promise((r) => setTimeout(r, POLL_MS));
         continue;
       }
@@ -293,9 +302,18 @@ export class RotationEngine {
       if (grant.success.selector && (await this.#present(sessionId, grant.success.selector))) {
         return "ok";
       }
+      // A changed URL counts only on a loaded page with no code prompt, twice
+      // in a row: the URL changes before the next page has drawn, and that
+      // next page may be a code prompt (or the same prompt, refusing a code).
       if (grant.success.urlChanges) {
         const now = await this.#url(sessionId);
-        if (now && now !== urlBefore) return "ok";
+        const moved =
+          !!now &&
+          now !== urlBefore &&
+          (await this.#loaded(sessionId)) &&
+          !(await this.#present(sessionId, codeSelector));
+        movedStreak = moved ? movedStreak + 1 : 0;
+        if (movedStreak >= 2) return "ok";
       }
       // "Form gone" means no visible password field is left on the page, not
       // that the field we tagged is missing: an error page that re-renders the

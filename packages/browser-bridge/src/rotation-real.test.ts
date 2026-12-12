@@ -173,7 +173,7 @@ function grant(path: string, over: Partial<RotationGrant> = {}): RotationGrant {
 }
 
 /** A vault stand-in: the two passwords and what the engine reported. */
-function backend(current = OLD) {
+function backend(current = OLD, code = CODE) {
   const taken: string[] = [];
   const reports: RotationReport[] = [];
   return {
@@ -181,7 +181,7 @@ function backend(current = OLD) {
     reports,
     takeSecret: async (_id: string, which: "current" | "new" | "totp") => {
       taken.push(which);
-      const v = which === "current" ? current : which === "new" ? NEW : CODE;
+      const v = which === "current" ? current : which === "new" ? NEW : code;
       return SecretHandle.adopt(new TextEncoder().encode(v), `test:${which}`);
     },
     finish: async (_id: string, r: RotationReport) => {
@@ -282,6 +282,22 @@ describe.skipIf(!HAVE_CHROME)("rotating a password against a real change-passwor
     expect(out).toEqual({ status: "rotated", bindingId: "bind-1" });
     expect(sitePassword).toBe(NEW);
     expect(b.taken).toEqual(["current", "new", "totp"]);
+  });
+
+  // ROTCODE-P2: a refused code leaves the code page up. It has no password
+  // fields and a new URL, so both "form gone" and "URL changed" used to read
+  // it as a successful change while the site kept the old password.
+  it.each([
+    ["the form disappearing", {}],
+    ["the URL changing", { success: { urlChanges: true } }],
+  ])("never reports rotated when the site refuses the code (success by %s)", async (_name, over) => {
+    const b = backend(OLD, "000000");
+    const out = await engine(b, 2500).rotate("agent-tab", { ...auto("/totp/password"), hasTotp: true, ...over });
+    expect(out).toEqual({ status: "unconfirmed", bindingId: "bind-1" });
+    expect(sitePassword).toBe(OLD);
+    // The code is typed once, not retried.
+    expect(b.taken).toEqual(["current", "new", "totp"]);
+    expect(b.reports).toEqual(["unconfirmed"]);
   });
 
   it("reports unconfirmed, never rotated, when a code is asked for and the login has no key", async () => {
