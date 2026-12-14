@@ -111,6 +111,25 @@ export class FakeCdpTransport implements CdpTransport {
     // asked "is the field there?" and "did it focus?" and got a shape it could
     // not read, which it treated as neither yes nor no. A double that answers
     // a protocol nobody implements verifies nothing about the protocol.
+    // A field looked up as a remote object (bound-input.ts) gets a handle,
+    // the way Chromium hands one back; a missing field is `null`.
+    if (msg.method === "Runtime.evaluate" && msg.params?.returnByValue === false) {
+      const missing = this.evaluateValue === false || this.evaluateValue === null;
+      return {
+        ...base,
+        result: { result: missing ? { type: "object", subtype: "null", value: null } : { type: "object", objectId: `obj-${this.sent.length}` } },
+      };
+    }
+
+    // Calls on that handle: read the page URL, or type into the field.
+    if (msg.method === "Runtime.callFunctionOn") {
+      const fn = String(msg.params?.functionDeclaration ?? "");
+      if (fn.includes("insertText")) {
+        return { ...base, result: { result: { value: this.evaluateValue === false ? "not_focused" : "typed" } } };
+      }
+      return { ...base, result: { result: { value: this.#pageUrl() } } };
+    }
+
     if (msg.method === "Runtime.evaluate") {
       const expression = String(msg.params?.expression ?? "");
       // The page "navigates" once something has been submitted, so a caller
@@ -121,15 +140,7 @@ export class FakeCdpTransport implements CdpTransport {
           // Before a submit: where the navigation went, unless a test set
           // `url` itself. After one: `url` as before, so what the suite
           // already asserts about the page a login leaves for is unchanged.
-          result: {
-            result: {
-              value: this.submitted
-                ? `${this.url}#done`
-                : this.url !== "about:blank"
-                  ? this.url
-                  : (this.#navigated ?? this.url),
-            },
-          },
+          result: { result: { value: this.#pageUrl() } },
         };
       }
       // Selector probes and focus checks succeed by default; a test that needs
@@ -143,6 +154,19 @@ export class FakeCdpTransport implements CdpTransport {
     }
 
     return { ...base, result: { ok: true } };
+  }
+
+  /**
+   * Before a submit: where the navigation went, unless a test set `url`
+   * itself. After one: `url` as before, so what the suite already asserts
+   * about the page a login leaves for is unchanged.
+   */
+  #pageUrl(): string {
+    return this.submitted
+      ? `${this.url}#done`
+      : this.url !== "about:blank"
+        ? this.url
+        : (this.#navigated ?? this.url);
   }
 
   onEvent(listener: (evt: CdpMessage) => void): void {

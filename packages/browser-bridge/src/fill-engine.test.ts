@@ -8,6 +8,7 @@ import { FakeCdpTransport, type CdpMessage } from "./cdp-transport.js";
 import { FillEngine } from "./fill-engine.js";
 import { SecretHandle } from "./secret-handle.js";
 import type { VaultBackend } from "./vault-backend.js";
+import { isTypingCommand, typedText as typedTextOf } from "./bound-input.js";
 
 const PASSWORD = "hunter2-correct-horse";
 const TARGET = "t1";
@@ -47,7 +48,7 @@ describe("a successful fill", () => {
     expect(Object.keys(out).sort()).toEqual(["codeFieldShown", "leftLoginPage", "passwordFieldShown", "status"]);
     expect(typeof (out as { leftLoginPage: unknown }).leftLoginPage).toBe("boolean");
     expect(JSON.stringify(out)).not.toContain(PASSWORD);
-    expect(sentMethods(transport)).toContain("Input.insertText");
+    expect(transport.sent.some(isTypingCommand)).toBe(true);
   });
 
   // The agent picking the URL is the agent picking who receives the password.
@@ -101,7 +102,7 @@ describe("ordering is the design", () => {
     const gate = new CdpGate();
     const transport = new FakeCdpTransport();
     const spy = vi.spyOn(transport, "send").mockImplementation(async (m: CdpMessage) => {
-      if (m.method === "Input.insertText") states.push(gate.isFilling(TARGET));
+      if (isTypingCommand(m)) states.push(gate.isFilling(TARGET));
       if (m.method === "Target.createTarget") {
         return { ...(m.id !== undefined ? { id: m.id } : {}), result: { targetId: "fill-target" } };
       }
@@ -113,6 +114,16 @@ describe("ordering is the design", () => {
       // a shape the engine cannot read is not a neutral stand-in: the engine
       // waits on "is the field there?" and "did it focus?", and silence there
       // is what let a fill that typed nowhere pass every test in this file.
+      // The field lookup returns a handle, and the URL read and the typing are
+      // calls on it (bound-input.ts), as Chromium answers them.
+      if (m.method === "Runtime.evaluate" && m.params?.returnByValue === false) {
+        return { ...(m.id !== undefined ? { id: m.id } : {}), result: { result: { type: "object", objectId: "field-1" } } };
+      }
+      if (m.method === "Runtime.callFunctionOn") {
+        const fn = String(m.params?.functionDeclaration ?? "");
+        const value = fn.includes("insertText") ? "typed" : GRANT.loginUrl;
+        return { ...(m.id !== undefined ? { id: m.id } : {}), result: { result: { value } } };
+      }
       if (m.method === "Runtime.evaluate") {
         const expr = String(m.params?.expression ?? "");
         // A real URL on the grant's host: the engine checks where the login
@@ -191,7 +202,7 @@ describe("failure paths", () => {
     let calls = 0;
     vi.spyOn(transport, "send").mockImplementation(async (m: CdpMessage) => {
       calls += 1;
-      if (m.method === "Input.insertText") throw new Error("typing failed");
+      if (isTypingCommand(m)) throw new Error("typing failed");
       if (m.method === "Target.createTarget") {
         return { ...(m.id !== undefined ? { id: m.id } : {}), result: { targetId: "fill-target" } };
       }
@@ -264,7 +275,7 @@ describe("the credential is typed somewhere the agent has never run code", () =>
     expect(created, "no throwaway target was created").toBeDefined();
 
     // Nothing may be typed into the agent's own target.
-    const typed = transport.sent.filter((m) => m.method === "Input.insertText");
+    const typed = transport.sent.filter((m) => isTypingCommand(m));
     expect(typed).toHaveLength(1);
     expect(typed[0]?.params?.targetId).toBeUndefined();
     expect(typed[0]?.sessionId).toBeDefined();

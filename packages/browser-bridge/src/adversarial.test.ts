@@ -9,6 +9,7 @@ import { FakeCdpTransport } from "./cdp-transport.js";
 import { SecretHandle } from "./secret-handle.js";
 import type { TraceEvent } from "./trace.js";
 import type { VaultBackend } from "./vault-backend.js";
+import { isTypingCommand, typedText as typedTextOf } from "./bound-input.js";
 
 /**
  * The adversarial harness: the bridge against an agent that is trying.
@@ -105,7 +106,7 @@ async function arm() {
 }
 
 const typedText = (t: FakeCdpTransport) =>
-  t.sent.filter((m) => m.method === "Input.insertText").map((m) => String(m.params?.text ?? ""));
+  t.sent.filter((m) => isTypingCommand(m)).map((m) => typedTextOf(m));
 
 describe("an agent trying to read the credential", () => {
   it("gets no tool that could return one", async () => {
@@ -240,7 +241,7 @@ describe("an agent watching the page it asked to be filled", () => {
     expect(fillTarget).not.toBe(TARGET);
     expect(created[0]!.params).toBeDefined();
 
-    const typed = transport.sent.filter((m) => m.method === "Input.insertText");
+    const typed = transport.sent.filter((m) => isTypingCommand(m));
     expect(typed).toHaveLength(1);
     // Addressed by session, which is the dialect Chromium speaks. Addressing by
     // params.targetId is what made the fill window inert for months.

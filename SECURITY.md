@@ -9,6 +9,10 @@ Report vulnerabilities to **security@1claw.co**. Do not open a public issue.
 - The bridge is the only process attached to Chromium. Agent frameworks connect
   through a CDP **allowlist** proxy — not a response filter, and not a
   denylist, because CDP has ~50 domains and changes every Chromium release.
+- A credential is typed only on the binding's exact origin (scheme, host and
+  port), and only into the document whose origin was checked. A page that
+  redirects to `http`, to another port, or navigates while a field is being
+  typed receives nothing. (Since 0.5.9.)
 - Fill safety rules are enforced by the core on every backend. A driver can
   refuse a fill; it cannot widen what is allowed.
 

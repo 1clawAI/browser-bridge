@@ -92,7 +92,6 @@ describe("fill trace", () => {
       "navigate",
       "type_username",
       "wait_for_field",
-      "focus",
       "type_secret",
       "submit",
       "settle",

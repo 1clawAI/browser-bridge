@@ -3,6 +3,47 @@
 Every release of `@1claw/browser-bridge`, newest first. A release that changes
 how a result should be read says so under **What to do**.
 
+## 0.5.9 (2026-12-14)
+
+A security release. Upgrade before using the bridge with real accounts.
+
+- **A credential is typed only on the binding's exact origin.** Fill,
+  registration and password rotation now hold the page to the scheme, host
+  and port of the binding's URL, not the host name alone. Before this release
+  a login page that redirected from `https://` to `http://` on the same host,
+  or to another port on the same host, still had the username and password
+  typed into it. A continue host (an identity provider the sign-in hands off
+  to) must be `https` on its default port. A URL carrying a user name or
+  password is refused. Plain `http` is accepted only for a binding that is
+  itself on a loopback address, for local test sites.
+- **Typing is bound to the document whose origin was checked.** Each field is
+  found, its page's origin approved, and the text typed through one handle to
+  that field, with the origin checked again inside the page. A page that
+  navigates between the check and the typing receives nothing: Chromium
+  refuses the call because the document it belonged to is gone. Before this
+  release the check, the focus and the typing were separate commands, and
+  text went to whichever document held focus when the last one arrived. This
+  covers the password, the username, extra signup fields, authenticator
+  codes and codes supplied with `submit_code`.
+- Reported against 0.4.1 by an outside reviewer, using a synthetic test
+  harness over a simulated CDP transport. Every case they described is now a
+  test in `exact-origin.test.ts`, and each one fails on 0.5.8.
+
+**What to do**
+
+- A fill that would have typed into the wrong origin now returns
+  `{ status: "error" }` with "the sign-in moved to a host this site does not
+  name", or `{ status: "aborted", reason: "navigated" }` when the page changed
+  underneath it. A registration returns `rejected` with `no_success_signal`
+  and is cancelled, and a rotation returns `rejected` with `wrong_host`.
+  Nothing was typed in any of these cases. The reason names are unchanged.
+- A binding whose login page really is on another port, or on plain `http`
+  outside a loopback address, will now be refused. Point the binding's URL at
+  the page's real origin.
+- The fill trace no longer has a separate `focus` step: focusing is part of
+  each typing step. A `document_check` step appears when a page changed
+  between the check and the typing.
+
 ## 0.5.8 (2026-12-14)
 
 - **The bridge reports its real version.** 0.5.7 still reported `0.5.6` to the
