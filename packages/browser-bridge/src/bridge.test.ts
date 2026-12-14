@@ -7,6 +7,7 @@ import { startBridge, type BridgeHandle } from "./bridge.js";
 import { FakeCdpTransport, type CdpMessage } from "./cdp-transport.js";
 import { SecretHandle } from "./secret-handle.js";
 import type { VaultBackend } from "./vault-backend.js";
+import { isTypingCommand, typedText as typedTextOf } from "./bound-input.js";
 
 /**
  * The assembled bridge, not its parts.
@@ -114,7 +115,7 @@ describe("the assembled bridge", () => {
 
     // Unconditional: a guard around these is a guard around the only assertions
     // that say the fill happened at all.
-    const typed = transport.sent.filter((m: CdpMessage) => m.method === "Input.insertText");
+    const typed = transport.sent.filter((m: CdpMessage) => isTypingCommand(m));
     expect(typed.length).toBeGreaterThan(0);
     // It went into a target the agent never scripted, addressed by session.
     expect(transport.sent.some((m) => m.method === "Target.createTarget")).toBe(true);
@@ -138,7 +139,7 @@ describe("the assembled bridge", () => {
     expect(result).toMatchObject({ reason: "generation_stale" });
     expect(JSON.stringify(result)).not.toContain(PASSWORD);
     // Nothing was typed into the page that moved.
-    expect(transport.sent.filter((m) => m.method === "Input.insertText")).toHaveLength(0);
+    expect(transport.sent.filter((m) => isTypingCommand(m))).toHaveLength(0);
   });
 
   it("opens a session on the backend and uses the id it returns", async () => {

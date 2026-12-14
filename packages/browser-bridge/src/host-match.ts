@@ -52,3 +52,61 @@ export function hostOf(value: string): string | undefined {
     : hostPort.split(":")[0];
   return host ? host.toLowerCase() : undefined;
 }
+
+/**
+ * Whether a page's URL is an origin the binding authorises: scheme, host and
+ * port, not the host alone.
+ *
+ * `hostAllowed` compares host names, which is the right question for a list
+ * of hosts and the wrong one for where a credential may be typed. A login
+ * page that redirects from `https://bank.example` to `http://bank.example`
+ * puts the password on the wire in clear, and one that redirects to
+ * `https://bank.example:8443` hands it to whatever else runs on that host;
+ * both have the same host name. (Reported against 0.4.1 by an outside
+ * reviewer, 2026-12; it held until 0.5.9.)
+ *
+ * The rules:
+ *
+ * - **The scheme is the binding URL's.** An `https` binding never accepts
+ *   `http`. Plain `http` is accepted only for a binding that is itself on a
+ *   loopback host, which is how local test sites run.
+ * - **The port is the binding URL's on the binding's own host**, and the
+ *   scheme's default on every other allowed host. A continue host (an
+ *   identity provider the login hands off to) on a non-default port is not
+ *   something an operator wrote down.
+ * - **No userinfo.** A URL that carries a user name or password is refused
+ *   outright rather than parsed around.
+ * - **The host is checked by `hostAllowed`**, so the leading-dot subdomain
+ *   rule is the same everywhere.
+ * - **Unparseable denies.**
+ */
+export function originAllowed(url: string, bindingUrl: string, hosts: readonly string[]): boolean {
+  let page: URL;
+  let binding: URL;
+  try {
+    page = new URL(url);
+    binding = new URL(bindingUrl);
+  } catch {
+    return false;
+  }
+  if (page.username !== "" || page.password !== "") return false;
+  if (page.protocol !== binding.protocol) return false;
+  if (page.protocol !== "https:" && !(page.protocol === "http:" && isLoopback(binding.hostname))) return false;
+  if (!hostAllowed(page.href, hosts)) return false;
+  return page.hostname === binding.hostname ? page.port === binding.port : page.port === "";
+}
+
+/** The exact origin of a binding URL, as `location.origin` spells it, or undefined. */
+export function originOf(url: string): string | undefined {
+  try {
+    const u = new URL(url);
+    return u.origin === "null" ? undefined : u.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+function isLoopback(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return h === "localhost" || h === "[::1]" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+}

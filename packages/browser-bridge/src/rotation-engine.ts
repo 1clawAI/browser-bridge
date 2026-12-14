@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
 import { DEFAULT_TOTP_SELECTOR } from "./fill-engine.js";
-import { hostAllowed, hostOf } from "./host-match.js";
+import { hostAllowed, hostOf, originAllowed } from "./host-match.js";
+import { typeBound } from "./bound-input.js";
 import { describeError } from "./safe-error.js";
 import type { RotationGrant, RotationOutcome, RotationReport, UnconfirmedReason } from "@1claw/browser-bridge-protocol";
 import type { CdpGate } from "./cdp-policy.js";
@@ -113,7 +114,11 @@ export class RotationEngine {
       const before = await this.#url(sessionId);
       // A site that is not signed in usually redirects to its login page: on
       // the same host, so the host check passes and the form check catches it.
-      if (hostOf(before) === undefined || !hostAllowed(before, grant.allowedHosts)) {
+      // Scheme, host and port: the change page's own origin, or one of the
+      // site's hosts on the default port. Not just the host name.
+      const allow = (href: string): string | undefined =>
+        originAllowed(href, grant.changePasswordUrl, grant.allowedHosts) ? new URL(href).origin : undefined;
+      if (hostOf(before) === undefined || allow(before) === undefined) {
         this.#trace(grant.rotationId, "host_check", false, `change page is not on the site's hosts: ${safeHost(before)}`);
         await report("rejected");
         return { status: "rejected", reason: "wrong_host" };
@@ -132,9 +137,17 @@ export class RotationEngine {
       this.#trace(grant.rotationId, "find_fields", true, `${fields.current} | ${fields.next}${fields.confirm ? ` | ${fields.confirm}` : ""}`);
 
       current = await takeSecret(grant.rotationId, "current");
-      await this.#typeSecret(sessionId, fields.current, current);
+      const cur = current;
+      const typedCurrent = await this.#typeSecret(sessionId, fields.current, allow, () =>
+        cur.use((bytes) => new TextDecoder().decode(bytes)),
+      );
+      this.#trace(grant.rotationId, "type_current", typedCurrent === "typed", fields.current);
+      if (typedCurrent !== "typed") {
+        this.#trace(grant.rotationId, "document_check", false, `nothing typed: ${typedCurrent}`);
+        await report("rejected");
+        return { status: "rejected", reason: "wrong_host" };
+      }
       current = undefined;
-      this.#trace(grant.rotationId, "type_current", true, fields.current);
 
       next = await takeSecret(grant.rotationId, "new");
       // One handle, typed into "new" and "confirm" inside the same `use`, so
@@ -143,8 +156,13 @@ export class RotationEngine {
       const text = next.use((bytes) => new TextDecoder().decode(bytes));
       next = undefined;
       for (const selector of newFields) {
-        await this.#focus(sessionId, selector);
-        await transport.send({ sessionId, method: "Input.insertText", params: { text } });
+        const typedNew = await this.#typeSecret(sessionId, selector, allow, () => text);
+        if (typedNew !== "typed") {
+          // Nothing was submitted, so the site still has the old password.
+          this.#trace(grant.rotationId, "document_check", false, `nothing typed: ${typedNew}`);
+          await report("rejected");
+          return { status: "rejected", reason: "wrong_host" };
+        }
       }
       this.#trace(grant.rotationId, "type_new", true, newFields.join(", "));
 
@@ -346,8 +364,18 @@ export class RotationEngine {
   async #answerCode(sessionId: string, grant: RotationGrant): Promise<void> {
     const selector = grant.totpSelector ?? DEFAULT_TOTP_SELECTOR;
     const code = await this.#deps.takeSecret(grant.rotationId, "totp");
-    await this.#typeSecret(sessionId, selector, code);
-    this.#trace(grant.rotationId, "type_code", true, selector);
+    const allow = (href: string): string | undefined =>
+      originAllowed(href, grant.changePasswordUrl, grant.allowedHosts) ? new URL(href).origin : undefined;
+    let typed;
+    try {
+      typed = await this.#typeSecret(sessionId, selector, allow, () => code.use((bytes) => new TextDecoder().decode(bytes)));
+    } finally {
+      // `use()` zeroes it when it ran; this covers a page that was refused.
+      code.dispose();
+    }
+    this.#trace(grant.rotationId, "type_code", typed === "typed", selector);
+    // A code typed nowhere is not submitted.
+    if (typed !== "typed") return;
     await this.#eval(
       sessionId,
       `(() => { const f = document.querySelector(${JSON.stringify(selector)}); if (f && f.form) f.form.requestSubmit(); })()`,
@@ -393,10 +421,20 @@ export class RotationEngine {
     await this.#eval(sessionId, `document.querySelector(${JSON.stringify(selector)})?.focus()`);
   }
 
-  async #typeSecret(sessionId: string, selector: string, handle: SecretHandle): Promise<void> {
-    await this.#focus(sessionId, selector);
-    const text = handle.use((bytes) => new TextDecoder().decode(bytes));
-    await this.#deps.transport.send({ sessionId, method: "Input.insertText", params: { text } });
+  /** Type only into a document on an approved origin, bound to it (bound-input.ts). */
+  async #typeSecret(
+    sessionId: string,
+    selector: string,
+    approve: (href: string) => string | undefined,
+    value: () => string,
+  ) {
+    return typeBound(
+      (m) => this.#deps.transport.send(m),
+      sessionId,
+      `document.querySelector(${JSON.stringify(selector)})`,
+      approve,
+      value,
+    );
   }
 
   async #eval(sessionId: string, expression: string): Promise<unknown> {

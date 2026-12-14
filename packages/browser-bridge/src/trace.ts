@@ -38,8 +38,10 @@ export type TraceEvent = {
   readonly id: string;
   /**
    * A short, stable name for what happened: "navigate", "wait_for_field",
-   * "focus", "type_username", "type_extra_field", "type_secret", "submit",
-   * "settle", "closed". New steps may be added over time; treat this as an
+   * "type_username", "type_extra_field", "type_secret", "submit",
+   * "settle", "closed", and "document_check" when a page changed between the
+   * origin check and the typing. (Until 0.5.9 a fill also traced "focus";
+   * focusing is now part of each typing step.) New steps may be added over time; treat this as an
    * open set, not an enum to switch exhaustively on.
    */
   readonly step: string;

@@ -162,7 +162,7 @@ export type BridgeHandle = {
  */
 /** Reported to the vault and written to the info file. A test holds it equal
  * to package.json, since 0.5.7 shipped still saying 0.5.6. */
-export const BRIDGE_VERSION = "0.5.8";
+export const BRIDGE_VERSION = "0.5.9";
 
 /**
  * Binds a backend's registration methods to the core's registration engine.

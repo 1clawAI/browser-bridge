@@ -1,7 +1,8 @@
 // Copyright (C) 2026 1Claw Enterprises, Inc.
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
-import { hostOf } from "./host-match.js";
+import { originAllowed } from "./host-match.js";
+import { typeBound, type BoundTypeResult } from "./bound-input.js";
 import { describeError } from "./safe-error.js";
 import type { RegistrationGrant, RegistrationOutcome } from "@1claw/browser-bridge-protocol";
 import type { CdpGate } from "./cdp-policy.js";
@@ -112,15 +113,20 @@ export class RegistrationEngine {
       // The signup URL is the policy's, but the site decides what it redirects
       // to. A page that forwarded to another host would otherwise receive the
       // username and the generated password as long as the selectors matched.
-      const landedHost = hostOf(before);
-      if (landedHost === undefined || landedHost !== hostOf(grant.signupUrl)) {
+      // Scheme, host and port must all be the policy URL's: a redirect to
+      // http, or to another port on the same host, is another origin.
+      const signupHost = new URL(grant.signupUrl).hostname;
+      const allow = (href: string): string | undefined =>
+        originAllowed(href, grant.signupUrl, [signupHost]) ? new URL(href).origin : undefined;
+      if (allow(before) === undefined) {
         this.#trace(grant.registrationId, "host_check", false, `signup page is not on the policy's host: ${safeHost(before)}`);
         await cancel(grant.registrationId);
         return { status: "rejected", reason: "no_success_signal" };
       }
 
-      await this.#type(sessionId, grant.usernameSelector, grant.username);
-      this.#trace(grant.registrationId, "type_username", true, grant.usernameSelector);
+      const typedUser = await this.#type(sessionId, grant.usernameSelector, allow, () => grant.username);
+      this.#trace(grant.registrationId, "type_username", typedUser === "typed", grant.usernameSelector);
+      if (typedUser !== "typed") return this.#notTyped(grant.registrationId, typedUser, cancel);
       // Other required fields the real form has -- DOB, address, phone, and
       // the like. Typed the same way the username is: plainly, by the bridge,
       // in this same windowed page, so an agent that could observe the
@@ -128,17 +134,24 @@ export class RegistrationEngine {
       // prevents. In order, before the password, matching a typical signup
       // form's own top-to-bottom layout.
       for (const field of grant.extraFields ?? []) {
-        await this.#type(sessionId, field.selector, field.value);
-        this.#trace(grant.registrationId, "type_extra_field", true, field.selector);
+        const typedField = await this.#type(sessionId, field.selector, allow, () => field.value);
+        this.#trace(grant.registrationId, "type_extra_field", typedField === "typed", field.selector);
+        if (typedField !== "typed") return this.#notTyped(grant.registrationId, typedField, cancel);
       }
       handle = await takeSecret(grant.registrationId);
       // `use()` inside typeSecret has already zeroed the buffer; dropping the
       // reference stops `finally` from disposing an inert handle again.
-      await this.#typeSecret(sessionId, grant.passwordSelector, handle);
-      handle = undefined;
+      const secret = handle;
+      const typedSecret = await this.#type(sessionId, grant.passwordSelector, allow, () =>
+        secret.use((bytes) => new TextDecoder().decode(bytes)),
+      );
       // No screenshot at this step, on principle -- see fill-engine.ts's
       // identical rule for the same step.
-      this.#trace(grant.registrationId, "type_secret", true, grant.passwordSelector);
+      this.#trace(grant.registrationId, "type_secret", typedSecret === "typed", grant.passwordSelector);
+      if (typedSecret !== "typed") return this.#notTyped(grant.registrationId, typedSecret, cancel);
+      // Typed: `use()` zeroed the buffer, and `finally` must not dispose an
+      // inert handle again.
+      handle = undefined;
 
       if (grant.submitSelector) {
         await this.#click(sessionId, grant.submitSelector);
@@ -259,16 +272,36 @@ export class RegistrationEngine {
     return typeof out === "string" ? out : "";
   }
 
-  async #type(sessionId: string, selector: string, value: string): Promise<void> {
-    await this.#eval(sessionId, `document.querySelector(${JSON.stringify(selector)})?.focus()`);
-    await this.#deps.transport.send({ sessionId, method: "Input.insertText", params: { text: value } });
+  /**
+   * Type into the field only in a document on the signup origin, bound to
+   * that document so a navigation in between receives nothing
+   * (bound-input.ts). `value` is read only once the document is approved.
+   */
+  async #type(
+    sessionId: string,
+    selector: string,
+    approve: (href: string) => string | undefined,
+    value: () => string,
+  ): Promise<BoundTypeResult> {
+    return typeBound(
+      (m) => this.#deps.transport.send(m),
+      sessionId,
+      `document.querySelector(${JSON.stringify(selector)})`,
+      approve,
+      value,
+    );
   }
 
-  /** Types from the handle, so the value is never a variable in this scope. */
-  async #typeSecret(sessionId: string, selector: string, handle: SecretHandle): Promise<void> {
-    await this.#eval(sessionId, `document.querySelector(${JSON.stringify(selector)})?.focus()`);
-    const text = handle.use((bytes) => new TextDecoder().decode(bytes));
-    await this.#deps.transport.send({ sessionId, method: "Input.insertText", params: { text } });
+  /** A field that was not typed: cancel the registration and say why. */
+  async #notTyped(
+    registrationId: string,
+    why: BoundTypeResult,
+    cancel: (id: string) => Promise<unknown>,
+  ): Promise<RegistrationOutcome> {
+    this.#trace(registrationId, "document_check", false, why === "no_field" ? "a field was missing" : `nothing typed: ${why}`);
+    await cancel(registrationId);
+    // The protocol's two reasons are a contract; the trace carries the detail.
+    return { status: "rejected", reason: "no_success_signal" };
   }
 
   async #click(sessionId: string, selector: string): Promise<void> {

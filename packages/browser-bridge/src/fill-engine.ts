@@ -9,7 +9,8 @@ import type { SecretHandle } from "./secret-handle.js";
 import type { TraceEvent } from "./trace.js";
 import type { VaultBackend } from "./vault-backend.js";
 import { randomBytes } from "node:crypto";
-import { hostAllowed, hostOf } from "./host-match.js";
+import { hostOf, originAllowed } from "./host-match.js";
+import { typeBound, type BoundTypeResult } from "./bound-input.js";
 
 /**
  * Types a credential into a page.
@@ -102,6 +103,8 @@ type PendingCode = {
   readonly fillTarget: string;
   readonly sessionId: string;
   readonly bindingId: string;
+  /** The binding's own login URL: the origin every check is held to. */
+  readonly bindingUrl: string;
   readonly loginUrl: string;
   readonly continueHosts: readonly string[];
   readonly codeSelector: string;
@@ -255,7 +258,11 @@ export class FillEngine {
       // forwards to another host would otherwise have the credential typed
       // there as long as the selector matched. Checked before anything is
       // typed, the username included.
-      if (!hostAllowed(loginOrigin, continueHosts)) {
+      // Scheme, host and port: a redirect to http, or to another port on the
+      // same host, is not the binding's origin.
+      const allow = (href: string): string | undefined =>
+        originAllowed(href, grant.loginUrl, continueHosts) ? new URL(href).origin : undefined;
+      if (!originAllowed(loginOrigin, grant.loginUrl, continueHosts)) {
         this.#trace(bindingId, "host_check", false, `login page is not on the binding's hosts: ${safeHost(loginOrigin)}`);
         return { status: "error", message: "the sign-in moved to a host this site does not name" };
       }
@@ -272,10 +279,11 @@ export class FillEngine {
       // secret, so it is typed plainly — but by the bridge in this windowed
       // page, so the agent still never scripts the login.
       if (grant.usernameSelector && grant.username) {
-        const typed = await this.#typeInto(sessionId, grant.usernameSelector, grant.username);
-        this.#trace(bindingId, "type_username", typed, grant.usernameSelector);
-        if (!typed) {
-          return { status: "error", message: "the username field never appeared" };
+        const username = grant.username;
+        const typed = await this.#typeInto(sessionId, grant.usernameSelector, allow, () => username);
+        this.#trace(bindingId, "type_username", typed === "typed", grant.usernameSelector);
+        if (typed !== "typed") {
+          return this.#typingFailed(bindingId, typed, "the username field never appeared");
         }
         if (currentGeneration(targetId) !== grant.generation) {
           this.#trace(bindingId, "generation_check", false, "stale after typing the username");
@@ -293,7 +301,7 @@ export class FillEngine {
           this.#trace(bindingId, "submit_username", true, "username-first page");
           await this.#waitForNavigation(sessionId, before, 3_000);
           const now = await this.#currentUrl(sessionId);
-          if (!hostAllowed(now, continueHosts)) {
+          if (!originAllowed(now, grant.loginUrl, continueHosts)) {
             this.#trace(bindingId, "host_check", false, `left the binding's hosts: ${safeHost(now)}`);
             return { status: "error", message: "the sign-in moved to a host this site does not name" };
           }
@@ -315,37 +323,29 @@ export class FillEngine {
 
       handle = await backend.consumeFill(grant);
 
-      // Focus, properly.
-      //
-      // This was `DOM.querySelector` with only a selector — a call that needs a
-      // nodeId, returns nothing useful without one, and focuses nothing
-      // regardless. The comment beside it named the hazard exactly ("typing
-      // into whatever happens to hold focus is how a password ends up in a
-      // search box") and the code then did that: Input.insertText went to no
-      // field at all, and the form submitted with an empty password. Every unit
-      // test passed because the fake transport answers {ok:true} to anything.
-      const focused = await this.#eval(
-        sessionId,
-        `(() => { const el = ${pick(selector)};
-                  if (!el) return false; el.focus(); return document.activeElement === el; })()`,
-      );
-      this.#trace(bindingId, "focus", focused === true, selector);
-      if (focused !== true) {
-        return { status: "error", message: "could not focus the field" };
-      }
-
-      // Re-check after every await that could have yielded to a navigation.
+      // The agent's tab may have moved while the vault answered.
       if (currentGeneration(targetId) !== grant.generation) {
-        this.#trace(bindingId, "generation_check", false, "stale after focusing the field");
+        this.#trace(bindingId, "generation_check", false, "stale before typing the secret");
         return { status: "aborted", reason: "navigated" };
       }
 
       // 6. Borrow, type, and let `use` zero the buffer even if this throws.
-      const text = handle.use((bytes) => new TextDecoder().decode(bytes));
-      await this.#send({ sessionId, method: "Input.insertText", params: { text } });
+      //
+      // Bound to the document whose origin was checked: the field is found,
+      // its page's origin approved, and the text typed through one handle to
+      // that field, so a page that navigates in between receives nothing.
+      // See bound-input.ts. (This was focus-then-Input.insertText, which
+      // typed into whichever document held focus when the command arrived.)
+      const secret = handle;
+      const typedSecret = await this.#typeInto(sessionId, selector, allow, () =>
+        secret.use((bytes) => new TextDecoder().decode(bytes)),
+      );
       // No screenshot here, on principle: this step exists for exactly one
       // reason, the secret is on the page. Trace it, never picture it.
-      this.#trace(bindingId, "type_secret", true, selector);
+      this.#trace(bindingId, "type_secret", typedSecret === "typed", selector);
+      if (typedSecret !== "typed") {
+        return this.#typingFailed(bindingId, typedSecret, "the field never appeared");
+      }
 
       // 7. Submit.
       //
@@ -376,7 +376,7 @@ export class FillEngine {
         totpHandle = this.#deps.backend.consumeTotp?.(grant);
         const here = await this.#currentUrl(sessionId);
         const totpSelector = grant.totpSelector ?? DEFAULT_TOTP_SELECTOR;
-        if (!hostAllowed(here, continueHosts)) {
+        if (!originAllowed(here, grant.loginUrl, continueHosts)) {
           secondFactor = "off_binding_host";
           this.#trace(bindingId, "totp", false, `not on the binding's hosts: ${safeHost(here)}`);
         } else if (currentGeneration(targetId) !== grant.generation) {
@@ -389,17 +389,14 @@ export class FillEngine {
           secondFactor = "unavailable";
           this.#trace(bindingId, "totp", false, "the vault sent no code");
         } else {
-          const focusedCode = await this.#eval(
-            sessionId,
-            `(() => { const el = ${pick(totpSelector)};
-                      if (!el) return false; el.focus(); return document.activeElement === el; })()`,
+          const totp = totpHandle;
+          const typedCode = await this.#typeInto(sessionId, totpSelector, allow, () =>
+            totp.use((bytes) => new TextDecoder().decode(bytes)),
           );
-          if (focusedCode !== true) {
-            return { status: "error", message: "could not focus the code field" };
+          this.#trace(bindingId, "type_totp", typedCode === "typed", totpSelector);
+          if (typedCode !== "typed") {
+            return this.#typingFailed(bindingId, typedCode, "could not focus the code field");
           }
-          const code = totpHandle.use((bytes) => new TextDecoder().decode(bytes));
-          await this.#send({ sessionId, method: "Input.insertText", params: { text: code } });
-          this.#trace(bindingId, "type_totp", true, totpSelector);
           await this.#submit(sessionId, totpSelector);
           await this.#waitForNavigation(sessionId, here, this.#deps.submitTimeoutMs ?? 10_000);
           this.#trace(bindingId, "settle_totp", true, await this.#currentUrl(sessionId), await this.#screenshot(sessionId));
@@ -422,12 +419,13 @@ export class FillEngine {
       if (
         codeFieldShown &&
         (!grant.hasTotp || secondFactor === "unavailable") &&
-        hostAllowed(await this.#currentUrl(sessionId), continueHosts)
+        originAllowed(await this.#currentUrl(sessionId), grant.loginUrl, continueHosts)
       ) {
         const pending = this.#pause({
           fillTarget,
           sessionId,
           bindingId,
+          bindingUrl: grant.loginUrl,
           loginUrl: loginOrigin,
           continueHosts,
           codeSelector: grant.totpSelector ?? DEFAULT_TOTP_SELECTOR,
@@ -511,7 +509,7 @@ export class FillEngine {
     let keep = false;
     try {
       const here = await this.#currentUrl(p.sessionId);
-      if (!hostAllowed(here, p.continueHosts)) {
+      if (!originAllowed(here, p.bindingUrl, p.continueHosts)) {
         this.#trace(p.bindingId, "host_check", false, `the code page moved off the binding's hosts: ${safeHost(here)}`);
         return { status: "error", message: "the sign-in moved to a host this site does not name" };
       }
@@ -519,16 +517,15 @@ export class FillEngine {
         this.#trace(p.bindingId, "code_field", false, "no code field any more");
         return { status: "error", message: "the site is no longer asking for a code" };
       }
-      const focused = await this.#eval(
-        p.sessionId,
-        `(() => { const el = ${pick(p.codeSelector)};
-                  if (!el) return false; el.focus(); el.select?.(); return document.activeElement === el; })()`,
-      );
-      if (focused !== true) return { status: "error", message: "could not focus the code field" };
-      // Clear what an earlier, refused attempt left in the field.
-      await this.#eval(p.sessionId, `(() => { const el = document.activeElement; if (el && "value" in el) el.value = ""; return true; })()`);
-      await this.#send({ sessionId: p.sessionId, method: "Input.insertText", params: { text: value } });
-      this.#trace(p.bindingId, "type_code", true, p.codeSelector);
+      // Bound to the checked document, and cleared of what an earlier,
+      // refused attempt left in the field.
+      const allowHere = (href: string): string | undefined =>
+        originAllowed(href, p.bindingUrl, p.continueHosts) ? new URL(href).origin : undefined;
+      const typedCode = await this.#typeInto(p.sessionId, p.codeSelector, allowHere, () => value, { clear: true });
+      this.#trace(p.bindingId, "type_code", typedCode === "typed", p.codeSelector);
+      if (typedCode !== "typed") {
+        return this.#typingFailed(p.bindingId, typedCode, "could not focus the code field");
+      }
       const mark = await this.#submit(p.sessionId, p.codeSelector);
       await this.#waitForNavigation(p.sessionId, here, this.#deps.submitTimeoutMs ?? 10_000, mark);
       this.#trace(p.bindingId, "settle_code", true, await this.#currentUrl(p.sessionId), await this.#screenshot(p.sessionId));
@@ -540,7 +537,7 @@ export class FillEngine {
       const codeFieldShown =
         (await this.#eval(p.sessionId, hasRendered(p.codeSelector)).catch(() => false)) === true;
 
-      if (codeFieldShown && hostAllowed(now, p.continueHosts)) {
+      if (codeFieldShown && originAllowed(now, p.bindingUrl, p.continueHosts)) {
         // Still asking: a wrong code, usually. Another try, on a new handle.
         if (attempts >= MAX_CODE_ATTEMPTS) {
           this.#trace(p.bindingId, "code_refused", false, `gave up after ${attempts} codes`);
@@ -645,18 +642,39 @@ export class FillEngine {
   }
 
   /** Type a non-secret value into a field: wait for it, focus it, type. */
-  async #typeInto(sessionId: string, selector: string, value: string): Promise<boolean> {
+  /**
+   * Wait for the field, then type into it in a document whose origin
+   * `approve` accepts, and only that document (bound-input.ts).
+   */
+  async #typeInto(
+    sessionId: string,
+    selector: string,
+    approve: (href: string) => string | undefined,
+    value: () => string,
+    opts: { readonly clear?: boolean } = {},
+  ): Promise<BoundTypeResult> {
     if (!(await this.#waitForSelector(sessionId, selector, this.#deps.readyTimeoutMs ?? 10_000))) {
-      return false;
+      return "no_field";
     }
-    const focused = await this.#eval(
-      sessionId,
-      `(() => { const el = ${pick(selector)};
-                if (!el) return false; el.focus(); return document.activeElement === el; })()`,
-    );
-    if (focused !== true) return false;
-    await this.#send({ sessionId, method: "Input.insertText", params: { text: value } });
-    return true;
+    return typeBound((m) => this.#send(m), sessionId, pick(selector), approve, value, opts);
+  }
+
+  /** A typing step that did not type, as the outcome the caller returns. */
+  #typingFailed(bindingId: string, why: BoundTypeResult, noField: string): FillOutcome {
+    switch (why) {
+      case "moved":
+        this.#trace(bindingId, "document_check", false, "the page changed between the origin check and the typing");
+        return { status: "aborted", reason: "navigated" };
+      case "wrong_origin":
+        this.#trace(bindingId, "host_check", false, "the field's page is not on the binding's origin");
+        return { status: "error", message: "the sign-in moved to a host this site does not name" };
+      case "not_focused":
+        return { status: "error", message: "could not focus the field" };
+      case "refused":
+        return { status: "error", message: "the page did not accept the typed text" };
+      default:
+        return { status: "error", message: noField };
+    }
   }
 
   /**
