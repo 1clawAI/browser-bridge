@@ -3,8 +3,17 @@
 Every release of `@1claw/browser-bridge`, newest first. A release that changes
 how a result should be read says so under **What to do**.
 
-## Unreleased
+## 0.5.8 (2026-12-14)
 
+- **The bridge reports its real version.** 0.5.7 still reported `0.5.6` to the
+  vault and in the info file. Nothing else differed, so a runtime that says
+  `0.5.6` may be running 0.5.7; from this release the number is right, and a
+  test holds it equal to the package version.
+- **This changelog ships inside the npm package** as `CHANGELOG.md`.
+- **The reasons on an `unconfirmed` result are `code_needed`,
+  `code_not_accepted` and `no_signal`.** Those three are the contract; they are
+  the `UnconfirmedReason` type in `@1claw/browser-bridge-protocol`. No other
+  names are sent.
 - **The local vault file's authentication tag must be 16 bytes.** A file whose
   tag was shortened is refused with the same message as any other tampering.
   Files written by the bridge always had 16-byte tags, so nothing changes for

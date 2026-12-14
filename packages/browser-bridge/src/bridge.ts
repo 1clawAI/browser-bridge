@@ -160,7 +160,9 @@ export type BridgeHandle = {
  * The hosted vault refuses bridges below a minimum, so this has to be a real
  * value rather than "unknown" — a version it cannot parse is turned away.
  */
-const BRIDGE_VERSION = "0.5.6";
+/** Reported to the vault and written to the info file. A test holds it equal
+ * to package.json, since 0.5.7 shipped still saying 0.5.6. */
+export const BRIDGE_VERSION = "0.5.8";
 
 /**
  * Binds a backend's registration methods to the core's registration engine.
