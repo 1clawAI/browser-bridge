@@ -13,3 +13,6 @@ __pycache__/
 config.toml
 .env
 .env.local
+
+# Copied from the root at pack time.
+packages/browser-bridge/CHANGELOG.md

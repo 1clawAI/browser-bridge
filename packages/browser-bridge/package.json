@@ -1,6 +1,6 @@
 {
   "name": "@1claw/browser-bridge",
-  "version": "0.5.7",
+  "version": "0.5.8",
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "main": "./dist/index.js",
@@ -13,12 +13,14 @@
   },
   "files": [
     "dist",
-    "bin"
+    "bin",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "build": "tsc -b",
     "test": "vitest run",
-    "typecheck:tests": "tsc --noEmit -p tsconfig.test.json"
+    "typecheck:tests": "tsc --noEmit -p tsconfig.test.json",
+    "prepack": "node -e \"require('fs').copyFileSync('../../CHANGELOG.md','CHANGELOG.md')\""
   },
   "dependencies": {
     "@1claw/browser-bridge-protocol": "workspace:*",
