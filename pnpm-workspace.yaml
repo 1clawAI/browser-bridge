@@ -3,3 +3,4 @@ packages:
 
 overrides:
   ws: ^8.23.2
+  vite: ^8.3.7
